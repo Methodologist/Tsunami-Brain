@@ -1,0 +1,148 @@
+--------------------------------------------------------------------------------
+--  Hallway Tsunami  –  Main Server Script
+--  Bootstraps every server-side module.
+--  Wave movement is handled by a separate package and is NOT touched here.
+--
+--  Rojo:  init.server.luau  makes the "Server" folder itself a Script.
+--         Sibling  .luau  files become child ModuleScripts of this script.
+--------------------------------------------------------------------------------
+
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- ── Shared config ──────────────────────────────────────────────────────────────
+local GameConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("GameConfig"))
+
+-- ── Create RemoteEvents FIRST (Safely check for existing) ──────────────────────
+local remoteFolder = ReplicatedStorage:FindFirstChild("Remotes")
+if not remoteFolder then
+	remoteFolder = Instance.new("Folder")
+	remoteFolder.Name  = "Remotes"
+	remoteFolder.Parent = ReplicatedStorage
+end
+
+local remotes = {}
+
+for key, remoteName in pairs(GameConfig.REMOTES) do
+	local r = remoteFolder:FindFirstChild(remoteName)
+	if not r then
+		r = Instance.new("RemoteEvent")
+		r.Name   = remoteName
+		r.Parent = remoteFolder
+	end
+	remotes[remoteName] = r
+	remotes[key] = r
+end
+
+print("[HallwayTsunami] " .. #(remoteFolder:GetChildren()) .. " RemoteEvents mapped in ReplicatedStorage.Remotes")
+
+-- ── Server modules (children of this Script because of init.server.luau) ───────
+-- ... (Keep the rest of your script exactly the same from here down!)
+
+-- ── Server modules (children of this Script because of init.server.luau) ───────
+local CollectionManager = require(script:WaitForChild("CollectionManager"))
+local BaseManager       = require(script:WaitForChild("BaseManager"))
+local UpgradeHandler    = require(script:WaitForChild("UpgradeHandler"))
+local ShopManager       = require(script:WaitForChild("ShopManager"))
+local VIPManager        = require(script:WaitForChild("VIPManager"))
+local EngagementManager = require(script:WaitForChild("EngagementManager"))
+
+-- ── Init modules (order matters: dependencies first) ───────────────────────────
+CollectionManager.init(GameConfig, remotes)
+BaseManager.init(GameConfig, remotes, CollectionManager)
+UpgradeHandler.init(GameConfig, remotes, BaseManager)
+ShopManager.init(GameConfig, remotes, BaseManager, CollectionManager)
+VIPManager.init(GameConfig, remotes, ShopManager)
+EngagementManager.init(GameConfig)
+
+-- Connect slot prompts AFTER all modules are initialised
+BaseManager.connectSlotPrompts()
+
+-- Spawn brainrot pickups across the rarity floor zones
+CollectionManager.spawnAllPickups()
+
+-- ── Player lifecycle ───────────────────────────────────────────────────────────
+local AUTO_SAVE_INTERVAL = 120
+
+Players.PlayerAdded:Connect(function(player)
+	-- 1. Load persisted data & assign a base (pcall-protected so initPlayer always runs)
+	local baseNum
+	local loadOk, loadErr = pcall(function()
+		BaseManager.loadData(player)
+		baseNum = BaseManager.assignBase(player)
+	end)
+	if not loadOk then
+		warn("[HallwayTsunami] loadData/assignBase failed for " .. player.Name .. ": " .. tostring(loadErr))
+	end
+
+	-- 2. Leaderstats (uses saved Money value)
+	pcall(BaseManager.setupLeaderstats, player)
+
+	-- 3. Collection backpack (empty on join — carried items don't persist)
+	-- MUST run even if steps above fail, otherwise pickups silently break
+	CollectionManager.initPlayer(player)
+
+	-- 4. Rebuild base slots / floor state from save
+	if baseNum then
+		BaseManager.rebuildBase(player)
+	end
+
+	-- 5. Every (re)spawn → apply speed + hook death
+	player.CharacterAdded:Connect(function(char)
+		local hum = char:WaitForChild("Humanoid", 5)
+		if not hum then return end
+		task.wait(0.1)
+		ShopManager.applySpeed(player)
+
+		-- Death → lose everything you're CARRYING (backpack is safe)
+		hum.Died:Connect(function()
+			local carried = CollectionManager.getCarried(player)
+			if carried and #carried > 0 then
+				local lost = #carried
+				CollectionManager.clearCarried(player)
+				if remotes.NotifyPlayer then
+					remotes.NotifyPlayer:FireClient(
+						player,
+						"You died! Lost " .. lost .. " brainrot(s) you were carrying!"
+					)
+				end
+			end
+		end)
+	end)
+
+	-- 6. Send initial backpack state to client
+	CollectionManager.sendBackpackUpdate(player)
+
+	-- 7. Welcome message
+	if baseNum and remotes.NotifyPlayer then
+		remotes.NotifyPlayer:FireClient(player, "Welcome! You've been assigned to Base " .. baseNum)
+	end
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	BaseManager.saveData(player)
+	BaseManager.releaseBase(player)
+	CollectionManager.clearBackpack(player)
+	VIPManager.cleanup(player)
+end)
+
+-- ── Auto-save loop ─────────────────────────────────────────────────────────────
+task.spawn(function()
+	while true do
+		task.wait(AUTO_SAVE_INTERVAL)
+		for _, player in Players:GetPlayers() do
+			task.spawn(function()
+				BaseManager.saveData(player)
+			end)
+		end
+	end
+end)
+
+-- Save all on server shutdown
+game:BindToClose(function()
+	for _, player in Players:GetPlayers() do
+		BaseManager.saveData(player)
+	end
+end)
+
+print("[HallwayTsunami] Server loaded – all modules initialised.")
