@@ -17,6 +17,7 @@ function ShopManager.init(config, remotes, baseManager, collectionManager)
 
 	ShopManager.connectSellPoint()
 	ShopManager.connectSpeedShop()
+	ShopManager.connectCarryShop()
 
 	if remotes.SellAll then
 		remotes.SellAll.OnServerEvent:Connect(function(player) 
@@ -33,6 +34,45 @@ function ShopManager.init(config, remotes, baseManager, collectionManager)
 	else
 		warn("❌ [ShopManager] BuySpeed remote NOT FOUND in Remotes table!")
 	end
+
+	-- ── CARRY UPGRADE LOGIC ──
+	if remotes.BuyCarry then
+		remotes.BuyCarry.OnServerEvent:Connect(function(player)
+			local pd = baseMgr.getData(player)
+			if not pd then return end
+
+			local currentCarry = pd.OtherData.Carry or 1
+			local maxCarry = GameConfig.MAX_CARRY_LEVEL or 10
+
+			if currentCarry >= maxCarry then
+				if remotes.NotifyPlayer then
+					remotes.NotifyPlayer:FireClient(player, "Carry Capacity is MAXED OUT!")
+				end
+				return
+			end
+
+			-- Doubling Math: BaseCost * (2 ^ (CurrentLevel - 1))
+			local baseCost = GameConfig.CARRY_BASE_COST or 2000
+			local cost = baseCost * math.pow(2, currentCarry - 1)
+
+			if baseMgr.spendMoney(player, cost) then
+				pd.OtherData.Carry = currentCarry + 1
+				
+				if remotes.NotifyPlayer then
+					remotes.NotifyPlayer:FireClient(player, "Carry Capacity Upgraded to " .. pd.OtherData.Carry .. "!")
+				end
+				
+				-- Force a UI update so the HUD refreshes immediately
+				collectionMgr.sendCarriedUpdate(player)
+				print("✅ [ShopManager] Upgraded " .. player.Name .. " to " .. pd.OtherData.Carry)
+			else
+				if remotes.NotifyPlayer then
+					remotes.NotifyPlayer:FireClient(player, "Need $" .. cost .. " to upgrade Carry Capacity.")
+				end
+			end
+		end)
+	end
+	-- ─────────────────────────
 end
 
 -- ── Speed Shop Prompt Generator ────────────────────────────────────────────────
@@ -54,6 +94,32 @@ function ShopManager.connectSpeedShop()
 		prompt.MaxActivationDistance = 12
 		prompt.RequiresLineOfSight  = false
 		prompt.Parent = if zone:IsA("BasePart") then zone else zone:FindFirstChildWhichIsA("BasePart", true)
+	end
+end
+
+-- ── Carry Shop Prompt Generator ────────────────────────────────────────────────
+function ShopManager.connectCarryShop()
+	local map = workspace:FindFirstChild("Map")
+	local shop = map and map:FindFirstChild("CarryShop") -- Matches your Screenshot_223
+	if not shop then return end
+
+	local zone = shop:FindFirstChild("PromptZone")
+	if not zone then 
+		warn("⚠️ [ShopManager] CarryShop needs a part named 'PromptZone' inside it!")
+		return 
+	end
+
+	local prompt = zone:FindFirstChildWhichIsA("ProximityPrompt", true)
+	if not prompt then
+		prompt = Instance.new("ProximityPrompt")
+		prompt.Name                  = "CarryPrompt" -- 👈 Matches your HUDClient code!
+		prompt.ActionText            = "Open Shop"
+		prompt.ObjectText            = "Carry Upgrades"
+		prompt.HoldDuration          = 0.5
+		prompt.MaxActivationDistance = 12
+		prompt.RequiresLineOfSight   = false
+		prompt.Parent = if zone:IsA("BasePart") then zone else zone:FindFirstChildWhichIsA("BasePart", true)
+		print("✅ [ShopManager] CarryPrompt generated successfully!")
 	end
 end
 
@@ -112,7 +178,7 @@ function ShopManager.sellAll(player: Player)
 	if n then n:FireClient(player, "Sold " .. count .. " brainrot(s) for $" .. total .. "!") end
 end
 
--- ── UI Shop Purchases (SCALABLE MATH) ──────────────────────────────────────────
+-- ── UI Shop Purchases (EXPONENTIAL DOUBLING) ──────────────────────────────────────────
 function ShopManager.processUpgrade(player: Player, upgradeType: string)
 	local pd = baseMgr.getData(player)
 	if not pd then 
@@ -120,40 +186,54 @@ function ShopManager.processUpgrade(player: Player, upgradeType: string)
 		return 
 	end
 
-	local currentLevel = pd.OtherData.SpeedLevel or 0
+	-- Ensure SpeedLevel exists in data
+	if not pd.OtherData.SpeedLevel then
+		pd.OtherData.SpeedLevel = 0
+	end
+
+	local currentLevel = pd.OtherData.SpeedLevel
 	
-	-- Determine how many levels the button grants
+	-- Determine how many levels the button adds
 	local amount = 0
 	if upgradeType == "Speed1" then amount = 1
 	elseif upgradeType == "Speed2" then amount = 5
 	elseif upgradeType == "Speed3" then amount = 10
 	else 
-		warn("❌ [ShopManager] Unknown upgrade type: " .. tostring(upgradeType))
 		return 
 	end
 
+	-- Check for Max Level
 	if currentLevel + amount > GameConfig.MAX_SPEED_LEVEL then
 		local n = ShopManager._remotes.NotifyPlayer
 		if n then n:FireClient(player, "Max speed reached!") end
 		return
 	end
 
-	-- The Geometric Sequence Formula for Cost Calculation
-	local cost = GameConfig.SPEED_BASE_COST * math.pow(2, currentLevel) * (math.pow(2, amount) - 1)
+	-- ── DOUBLING FORMULA ──
+	-- baseCost * (2 ^ currentLevel)
+	-- If buying multiple levels at once, we sum the doubling costs
+	local baseCost = 800
+	local cost = 0
 	
-	print("💰 [ShopManager] Attempting to charge $" .. cost .. " for +" .. amount .. " speed.")
+	for i = 0, (amount - 1) do
+		cost += baseCost * math.pow(2, currentLevel + i)
+	end
+	
+	print("💰 [ShopManager] Doubling Price: Charging $" .. cost .. " for Level " .. (currentLevel + 1) .. " to " .. (currentLevel + amount))
 
 	if baseMgr.spendMoney(player, cost) then
 		pd.OtherData.SpeedLevel = currentLevel + amount
+		
+		-- Immediately update the player's speed
 		ShopManager.applySpeed(player)
 		
 		local n = ShopManager._remotes.NotifyPlayer
-		if n then n:FireClient(player, "+" .. amount .. " Speed Purchased!") end
-		print("✅ [ShopManager] Purchase successful! New Speed Level: " .. pd.OtherData.SpeedLevel)
+		if n then n:FireClient(player, "Purchased +" .. amount .. " Speed for $" .. cost) end
+		print("✅ [ShopManager] Success! New Speed Level: " .. pd.OtherData.SpeedLevel)
 	else
 		local n = ShopManager._remotes.NotifyPlayer
-		if n then n:FireClient(player, "Not enough money!") end
-		warn("❌ [ShopManager] Purchase failed: Not enough money.")
+		if n then n:FireClient(player, "You need $" .. cost .. " for this upgrade!") end
+		warn("❌ [ShopManager] Purchase failed: Need $" .. cost)
 	end
 end
 
@@ -161,14 +241,26 @@ function ShopManager.applySpeed(player: Player)
 	local pd = baseMgr.getData(player)
 	if not pd then return end
 	
-	local char = player.Character
-	if not char then return end
-	local humanoid = char:FindFirstChildWhichIsA("Humanoid")
-	
-	if humanoid then
-		-- Apply baseline + their purchased upgrade levels
-		local extraSpeed = pd.OtherData.SpeedLevel or 0
-		humanoid.WalkSpeed = GameConfig.BASE_WALK_SPEED + extraSpeed
+	-- 1. Function to actually apply the math
+	local function apply(char)
+		local humanoid = char:WaitForChild("Humanoid", 10)
+		if humanoid then
+			local base = 18 -- Your starting speed
+			local purchasedLevels = pd.OtherData.SpeedLevel or 0
+			humanoid.WalkSpeed = base + purchasedLevels
+			print("⚡ [ShopManager] Applied Speed " .. humanoid.WalkSpeed .. " to " .. player.Name)
+		end
+	end
+
+	-- 2. Apply to current character if it exists
+	if player.Character then
+		apply(player.Character)
+	end
+
+	-- 3. FIX: Ensure it applies EVERY time they respawn
+	if not player:GetAttribute("SpeedConnected") then
+		player:SetAttribute("SpeedConnected", true)
+		player.CharacterAdded:Connect(apply)
 	end
 end
 

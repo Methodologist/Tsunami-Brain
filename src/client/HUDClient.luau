@@ -27,6 +27,7 @@ local localCarried:  { { Name: string, Rarity: string } } = {}
 -- ── Rarity colours ─────────────────────────────────────────────────────────────
 local RARITY_COLORS = {
 	Common    = Color3.fromRGB(180, 180, 180),
+	Uncommon  = Color3.fromRGB(85, 255, 127),
 	Rare      = Color3.fromRGB(50, 150, 255),
 	Epic      = Color3.fromRGB(180, 60, 255),
 	Legendary = Color3.fromRGB(255, 170, 0),
@@ -146,8 +147,25 @@ function HUDClient.getBackpackCount(): number
 	return #localBackpack
 end
 
-function HUDClient.updateCarried(carried: { { Name: string, Rarity: string } })
+function HUDClient.updateCarried(carried, maxCarry)
 	localCarried = carried
+	
+	-- 1. Update the Main HUD (the 0/1 display)
+	if playerGui then
+		local tabs = playerGui:FindFirstChild("Tabs", true)
+		local label = tabs and tabs:FindFirstChild("Carrying", true) and tabs.Carrying:FindFirstChild("CarryingAmount", true)
+			
+		if label and label:IsA("TextLabel") then
+			-- WE MUST USE maxCarry HERE! If it's nil, we use 1 as a last resort.
+			label.Text = #carried .. "/" .. (maxCarry or 1)
+			print("📊 [HUDClient] Final HUD Sync: " .. label.Text)
+		end
+	end
+	
+	-- 2. Update the Shop UI (the "1 Items" -> "2 Items" text)
+	if updateCarryDisplays then
+		updateCarryDisplays(maxCarry or 1)
+	end
 end
 
 function HUDClient.getCarried(): { { Name: string, Rarity: string } }
@@ -175,6 +193,75 @@ local function formatMoney(n)
 	return string.format("%.2f %s", n / (10^(i*3)), SUFFIXES[i+1])
 end
 
+-- 2. DYNAMIC SHOP UI UPDATER
+local function updateShopDisplays(currentSpeedLevel)
+	-- FIX: Find the frame inside the function
+	local tabs = playerGui:FindFirstChild("Tabs", true)
+	local shopFrame = tabs and tabs:FindFirstChild("SpeedShop")
+	if not shopFrame then return end
+	
+	local level = currentSpeedLevel or 0
+    -- ... rest of your function logic is perfect
+	
+	local function updateTier(frameName, amount)
+		local frame = shopFrame:FindFirstChild(frameName)
+		if not frame then return end
+		
+		local currSpeedLabel = frame:FindFirstChild("CurrentSpeed")
+		local nextSpeedLabel = frame:FindFirstChild("NextSpeed")
+		local buyFrame = frame:FindFirstChild("Buy")
+		local priceText = buyFrame and (buyFrame:FindFirstChildWhichIsA("TextLabel", true) or buyFrame:FindFirstChildWhichIsA("TextButton", true))
+		
+		if currSpeedLabel then 
+			currSpeedLabel.Text = tostring(GameConfig.BASE_WALK_SPEED + level) .. " Speed" 
+		end
+		if nextSpeedLabel then 
+			nextSpeedLabel.Text = tostring(GameConfig.BASE_WALK_SPEED + level + amount) .. " Speed" 
+		end
+		
+		if priceText then
+			if level + amount > GameConfig.MAX_SPEED_LEVEL then
+				priceText.Text = "MAX"
+			else
+				-- ── DOUBLING FORMULA ──
+				local baseCost = GameConfig.SPEED_BASE_COST or 800
+				local totalCost = 0
+
+				-- If level is 0, we want level 1, 2, 3...
+				-- We use 'i' to offset from the current level
+				for i = 0, (amount - 1) do
+					local power = level + i
+					totalCost += baseCost * math.pow(2, power)
+				end
+
+				priceText.Text = "$" .. formatMoney(totalCost)
+			end
+		end
+	end
+
+	updateTier("Speed1", 1)
+	updateTier("Speed2", 5)
+	updateTier("Speed3", 10)
+end
+
+local function updateCarryDisplays(currentCarry)
+    local tabs = playerGui:FindFirstChild("Tabs", true)
+    local shop = tabs and tabs:FindFirstChild("CarryShop")
+    if not shop then return end
+    
+    local frame = shop:FindFirstChild("Carry")
+    local priceText = frame and frame:FindFirstChild("Buy") and frame.Buy:FindFirstChildWhichIsA("TextLabel", true)
+    
+    if frame then
+        if frame:FindFirstChild("CurrentCarry") then frame.CurrentCarry.Text = currentCarry .. " Items" end
+        if frame:FindFirstChild("NextCarry") then frame.NextCarry.Text = (currentCarry + 1) .. " Items" end
+        if priceText then
+            local cost = (GameConfig.CARRY_BASE_COST or 2000) * math.pow(2, currentCarry - 1)
+            priceText.Text = "$" .. formatMoney(cost)
+        end
+    end
+end
+
 local function setupStatsUI()
 	local screenGui = playerGui and playerGui:WaitForChild("ScreenGui", 10)
 	local tabsGui = playerGui and playerGui:WaitForChild("Tabs", 10)
@@ -199,38 +286,6 @@ local function setupStatsUI()
 		end
 	end
 
-	-- 2. DYNAMIC SHOP UI UPDATER
-	local function updateShopDisplays(currentSpeedLevel)
-		if not shopFrame then return end
-		
-		local function updateTier(frameName, amount)
-			local frame = shopFrame:FindFirstChild(frameName)
-			if not frame then return end
-			
-			local currSpeedLabel = frame:FindFirstChild("CurrentSpeed")
-			local nextSpeedLabel = frame:FindFirstChild("NextSpeed")
-			local buyFrame = frame:FindFirstChild("Buy")
-			-- Search for the text inside the Buy button layout
-			local priceText = buyFrame and (buyFrame:FindFirstChildWhichIsA("TextLabel", true) or buyFrame:FindFirstChildWhichIsA("TextButton", true))
-			
-			if currSpeedLabel then currSpeedLabel.Text = tostring(GameConfig.BASE_WALK_SPEED + currentSpeedLevel) .. " Speed" end
-			if nextSpeedLabel then nextSpeedLabel.Text = tostring(GameConfig.BASE_WALK_SPEED + currentSpeedLevel + amount) .. " Speed" end
-			
-			if priceText then
-				if currentSpeedLevel + amount > GameConfig.MAX_SPEED_LEVEL then
-					priceText.Text = "MAX"
-				else
-					local cost = GameConfig.SPEED_BASE_COST * math.pow(2, currentSpeedLevel) * (math.pow(2, amount) - 1)
-					priceText.Text = "$" .. formatMoney(cost)
-				end
-			end
-		end
-
-		updateTier("Speed1", 1)
-		updateTier("Speed2", 5)
-		updateTier("Speed3", 10)
-	end
-
 	-- 3. SPEED & SHOP HOOKS
 	if screenGui then
 		local cashFrame = screenGui:WaitForChild("Cash", 10)
@@ -245,11 +300,13 @@ local function setupStatsUI()
 					local currentSpeed = humanoid.WalkSpeed
 					speedLabel.Text = "⚡ " .. tostring(math.floor(currentSpeed))
 					
-					-- Calculate their actual Level based on their Walkspeed
-					local currentLevel = math.floor(currentSpeed - GameConfig.BASE_WALK_SPEED)
-					if currentLevel < 0 then currentLevel = 0 end
+					-- FIX: Use 18 as the true floor if that's your starting speed
+					local base = GameConfig.BASE_WALK_SPEED or 18
+					local calculatedLevel = math.floor(currentSpeed - base)
 					
-					updateShopDisplays(currentLevel)
+					if calculatedLevel < 0 then calculatedLevel = 0 end
+					
+					updateShopDisplays(calculatedLevel)
 				end
 
 				onSpeedChanged()
@@ -261,62 +318,66 @@ local function setupStatsUI()
 		end
 	end
 
-	-- 4. BUTTON WIRING
-	if shopFrame then
-		local ProximityPromptService = game:GetService("ProximityPromptService")
-		ProximityPromptService.PromptTriggered:Connect(function(prompt, triggerPlayer)
-			if prompt.Name == "SpeedPrompt" and triggerPlayer == player then
-				shopFrame.Visible = true
+	-- ── 4. PROMPT HANDLING (GLOBAL) ──
+	-- This sits OUTSIDE all IF blocks so it always works!
+	ProximityPromptService.PromptTriggered:Connect(function(prompt, tp)
+		if tp ~= player then return end
+		
+		if prompt.Name == "SpeedPrompt" then
+			local sShop = tabsGui:FindFirstChild("SpeedShop")
+			if sShop then sShop.Visible = true end
+		elseif prompt.Name == "CarryPrompt" then 
+			local cShop = tabsGui:FindFirstChild("CarryShop")
+			if cShop then 
+				cShop.Visible = true 
+				-- Forces a refresh so prices are accurate immediately
+				remotes.UpdateCarried:FireServer() 
 			end
-		end)
+		end
+	end)
 
-		-- Bulletproof wire function with built-in debugging
+	-- ── 5. SPEED SHOP WIRING ──
+	if shopFrame then
 		local function wireBuyButton(tierName)
-			-- Use WaitForChild to guarantee the UI is fully loaded before we attach scripts
-			local tierFrame = shopFrame:WaitForChild(tierName, 5)
-			if not tierFrame then 
-				warn("❌ [HUDClient] Could not find: " .. tierName) 
-				return 
+			local tierFrame = shopFrame:FindFirstChild(tierName)
+			local buyFrame = tierFrame and tierFrame:FindFirstChild("Buy")
+			local btn = buyFrame and buyFrame:FindFirstChildWhichIsA("TextButton", true)
+			
+			if btn then
+				btn.Activated:Connect(function()
+					remotes.BuySpeed:FireServer(tierName)
+				end)
 			end
-			
-			local buyFrame = tierFrame:WaitForChild("Buy", 5)
-			if not buyFrame then 
-				warn("❌ [HUDClient] Could not find 'Buy' inside: " .. tierName) 
-				return 
-			end
-			
-			local btn = buyFrame:WaitForChild("TextButton", 5)
-			if not btn then 
-				warn("❌ [HUDClient] Could not find 'TextButton' inside: " .. tierName) 
-				return 
-			end
-			
-			print("✅ [HUDClient] Successfully wired button for: " .. tierName)
-			
-			btn.Activated:Connect(function()
-				print("🖱️ [HUDClient] You clicked: " .. tierName .. "! Sending to Server...")
-				remotes.BuySpeed:FireServer(tierName) -- Swapped back to BuySpeed!
-			end)
 		end
 
-		-- Wire all three buttons
 		wireBuyButton("Speed1")
 		wireBuyButton("Speed2")
 		wireBuyButton("Speed3")
 		
-		-- Hook up the Close button
-		local closeBtn = shopFrame:WaitForChild("Close", 3)
-		
-		if closeBtn and closeBtn:IsA("GuiButton") then
-			closeBtn.Activated:Connect(function() 
-				shopFrame.Visible = false 
-			end)
-			print("✅ [HUDClient] Close button wired successfully!")
-		else
-			warn("❌ [HUDClient] Could not find the Close button!")
+		local closeBtn = shopFrame:FindFirstChild("Close")
+		if closeBtn then
+			closeBtn.Activated:Connect(function() shopFrame.Visible = false end)
 		end
 	end
-end
+
+	-- ── 6. CARRY SHOP WIRING ──
+	local carryShop = tabsGui:FindFirstChild("CarryShop")
+	if carryShop then
+		local carryFrame = carryShop:FindFirstChild("Carry")
+		local buyBtn = carryFrame and carryFrame:FindFirstChild("Buy") and carryFrame.Buy:FindFirstChildWhichIsA("TextButton", true)
+		
+		if buyBtn then
+			buyBtn.Activated:Connect(function()
+				remotes.BuyCarry:FireServer()
+			end)
+		end
+		
+		local cClose = carryShop:FindFirstChild("Close")
+		if cClose then
+			cClose.Activated:Connect(function() carryShop.Visible = false end)
+		end
+	end
+end -- This ends setupStatsUI
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 --  Init

@@ -36,6 +36,37 @@ end
 
 print("[HallwayTsunami] " .. #(remoteFolder:GetChildren()) .. " RemoteEvents mapped in ReplicatedStorage.Remotes")
 
+-- ── Overhead Name Tag Function ─────────────────────────────────────────────────
+local function createNameTag(player: Player, char: Model)
+	local head = char:WaitForChild("Head", 5)
+	if not head then return end
+
+	-- Prevent duplicates
+	if head:FindFirstChild("PlayerNameTag") then return end
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "PlayerNameTag"
+	billboard.Adornee = head
+	billboard.Size = UDim2.new(0, 200, 0, 40)
+	billboard.StudsOffset = Vector3.new(0, 2.5, 0) -- Floats nicely above the head
+	billboard.MaxDistance = 150 -- Hides if you are too far away
+	billboard.ResetOnSpawn = false
+	billboard.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+	local textLabel = Instance.new("TextLabel")
+	textLabel.Size = UDim2.new(1, 0, 1, 0)
+	textLabel.BackgroundTransparency = 1
+	textLabel.Text = player.DisplayName -- Uses their Display Name instead of Username
+	textLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	textLabel.TextStrokeTransparency = 0.2 -- Gives it a nice dark outline to read against bright skies
+	textLabel.TextScaled = true
+	textLabel.Font = Enum.Font.GothamBold
+	textLabel.Parent = billboard
+
+	billboard.Parent = head
+end
+-- ───────────────────────────────────────────────────────────────────────────────
+
 -- ── Server modules (children of this Script because of init.server.luau) ───────
 -- ... (Keep the rest of your script exactly the same from here down!)
 
@@ -48,7 +79,7 @@ local VIPManager        = require(script:WaitForChild("VIPManager"))
 local EngagementManager = require(script:WaitForChild("EngagementManager"))
 
 -- ── Init modules (order matters: dependencies first) ───────────────────────────
-CollectionManager.init(GameConfig, remotes)
+CollectionManager.init(GameConfig, remotes, BaseManager)
 BaseManager.init(GameConfig, remotes, CollectionManager)
 UpgradeHandler.init(GameConfig, remotes, BaseManager)
 ShopManager.init(GameConfig, remotes, BaseManager, CollectionManager)
@@ -91,8 +122,13 @@ Players.PlayerAdded:Connect(function(player)
 	player.CharacterAdded:Connect(function(char)
 		local hum = char:WaitForChild("Humanoid", 5)
 		if not hum then return end
+		
 		task.wait(0.1)
 		ShopManager.applySpeed(player)
+		
+		-- ── NEW: Apply the name tag ──
+		createNameTag(player, char)
+		-- ─────────────────────────────
 
 		-- Death → lose everything you're CARRYING (backpack is safe)
 		hum.Died:Connect(function()

@@ -12,6 +12,7 @@ local GameConfig = {}
 --------------------------------------------------------------------------------
 GameConfig.RARITIES = {
 	"Common",
+	"Uncommon",
 	"Rare",
 	"Epic",
 	"Legendary",
@@ -27,10 +28,22 @@ for i, name in GameConfig.RARITIES do
 end
 
 --------------------------------------------------------------------------------
+--  Background Music  (asset IDs played in shuffled order on the client)
+--------------------------------------------------------------------------------
+GameConfig.MUSIC_IDS = {
+	"rbxassetid://139364009240468",  -- Track 1
+	"rbxassetid://138785317816662",  -- Track 2
+	"rbxassetid://136476257648644",  -- Track 3
+}
+
+GameConfig.MUSIC_DEFAULT_VOLUME = 0.5   -- 0‑1, starting volume
+
+--------------------------------------------------------------------------------
 --  Sell values per rarity
 --------------------------------------------------------------------------------
 GameConfig.SELL_VALUES = {
 	Common    = 10,
+	Uncommon  = 15,
 	Rare      = 25,
 	Epic      = 75,
 	Legendary = 200,
@@ -46,17 +59,22 @@ GameConfig.BRAINROT_FOLDER = "Brainrots"   -- ReplicatedStorage.Brainrots
 
 GameConfig.SPAWN_COUNTS = {
 	Common    = 10,
-	Rare      = 8,
-	Epic      = 6,
+	Uncommon  = 8,
+	Rare      = 6,
+	Epic      = 5,
 	Legendary = 4,
 	Mythical  = 3,
 	Secret    = 2,
 	-- Divine has NO dedicated floor — it spawns on the Secret floor on a timer
 }
 
-GameConfig.BRAINROT_RESPAWN_DELAY = 8   -- seconds after pickup before a new one spawns
-GameConfig.DIVINE_SPAWN_INTERVAL  = 900 -- 15 minutes between Divine spawns (on Secret floor)
-GameConfig.MAX_BACKPACK           = 10 -- max brainrots a player can carry at once
+-- Inside GameConfig.luau
+GameConfig.BRAINROT_RESPAWN_DELAY = 8   -- Missing!
+GameConfig.DIVINE_SPAWN_INTERVAL  = 900 -- Missing!
+
+GameConfig.MAX_INVENTORY = 50 -- Backpack limit (from base pickups & safezone drops)
+GameConfig.MAX_BACKPACK  = 50 -- Safety fallback for older scripts
+GameConfig.MAX_CARRY     = 1  -- Hands limit (wild pickups in the tsunami zone)
 
 --------------------------------------------------------------------------------
 --  Bases
@@ -72,17 +90,17 @@ GameConfig.FLOOR_COSTS = {
 }
 
 --------------------------------------------------------------------------------
---  Speed Shop
+--  Carry Shop
 --------------------------------------------------------------------------------
-GameConfig.BASE_WALK_SPEED = 16  -- Roblox default
+GameConfig.CARRY_BASE_COST = 2000 
+GameConfig.MAX_CARRY_LEVEL = 10 -- Prevents them from carrying 999 and lagging the server
 
-GameConfig.SPEED_LEVELS = {
-	{ Cost = 100,  Boost = 2  },
-	{ Cost = 250,  Boost = 4  },
-	{ Cost = 500,  Boost = 6  },
-	{ Cost = 1000, Boost = 10 },
-	{ Cost = 2500, Boost = 16 },
-}
+--------------------------------------------------------------------------------
+--  Speed Shop (Scalable Math System)
+--------------------------------------------------------------------------------
+GameConfig.BASE_WALK_SPEED = 18  -- Changed from 16 to match BaseManager
+GameConfig.SPEED_BASE_COST = 800 -- Changed from 200 to match your UI
+GameConfig.MAX_SPEED_LEVEL = 200 -- The absolute cap
 
 --------------------------------------------------------------------------------
 --  VIP
@@ -109,6 +127,7 @@ GameConfig.REMOTES = {
 	FillAll        = "FillAll",
 	SellAll        = "SellAll",
 	BuySpeed       = "BuySpeed",
+	BuyCarry       = "BuyCarry",
 	NotifyPlayer   = "NotifyPlayer",
 }
 
@@ -118,3 +137,4 @@ GameConfig.REMOTES = {
 GameConfig.DATA_STORE_NAME = "HallwayTsunami_v1"
 
 return GameConfig
+

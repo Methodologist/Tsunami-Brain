@@ -1,10 +1,6 @@
 --------------------------------------------------------------------------------
 --  Hallway Tsunami  –  Client Init
 --  Bootstraps every client-side module and wires RemoteEvent listeners.
---  Wave HUD / camera shake are handled by the separate wave package.
---
---  Rojo: "init.client.luau" → LocalScript.  Sibling .luau files become
---  child ModuleScripts accessible via  script.<ModuleName>.
 --------------------------------------------------------------------------------
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -13,10 +9,11 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local GameConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("GameConfig"))
 
 -- ── Client modules ─────────────────────────────────────────────────────────────
-local VIPClient = require(script:WaitForChild("VIPClient"))
-local HUDClient = require(script:WaitForChild("HUDClient"))
+local VIPClient   = require(script:WaitForChild("VIPClient"))
+local HUDClient   = require(script:WaitForChild("HUDClient"))
+local MusicClient = require(script:WaitForChild("MusicClient")) -- ADDED
 
--- ── Wait for remotes folder (server creates it early) ──────────────────────────
+-- ── Wait for remotes folder ────────────────────────────────────────────────────
 local remoteFolder = ReplicatedStorage:WaitForChild("Remotes", 30)
 if not remoteFolder then
 	warn("[HallwayTsunami Client] ReplicatedStorage.Remotes folder not found!")
@@ -36,35 +33,37 @@ end
 
 -- ── Init modules ───────────────────────────────────────────────────────────────
 VIPClient.init()
--- In src/client/init.client.luau
 HUDClient.init(GameConfig, remotes)
+MusicClient.init(GameConfig, remotes) -- ADDED
 
--- Ensure this connection exists to bridge the two files
+-- ── Remote Listeners ───────────────────────────────────────────────────────────
+
+-- Notifications
 if remotes.NotifyPlayer then
     remotes.NotifyPlayer.OnClientEvent:Connect(function(msg)
         HUDClient.showNotification(msg)
     end)
 end
 
--- Global rarity alert (server → all clients)
+-- Global rarity alert
 if remotes.GlobalAlert then
 	remotes.GlobalAlert.OnClientEvent:Connect(function(playerName: string, brainrotName: string, rarity: string)
 		HUDClient.showGlobalAlert(playerName, brainrotName, rarity)
 	end)
 end
 
--- Backpack sync (server → client)
+-- Backpack sync
 if remotes.UpdateBackpack then
 	remotes.UpdateBackpack.OnClientEvent:Connect(function(backpack)
 		HUDClient.updateBackpack(backpack)
 	end)
 end
 
--- Carried sync (server → client)
+-- Carried sync
 if remotes.UpdateCarried then
 	remotes.UpdateCarried.OnClientEvent:Connect(function(carried)
 		HUDClient.updateCarried(carried)
 	end)
 end
 
-print("[HallwayTsunami] Client loaded – VIP / HUD / alerts ready.")
+print("[HallwayTsunami] Client loaded – VIP / HUD / Alerts / Music ready.")

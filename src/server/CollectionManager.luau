@@ -80,7 +80,8 @@ local function getOrCreateContainer(): Folder
 end
 
 -- ── Tool creation ─────────────────────────────────────────────────────────────────
-local function giveToolToPlayer(player: Player, itemName: string, rarity: string)
+-- Added explicitLevel as the 4th argument!
+local function giveToolToPlayer(player: Player, itemName: string, rarity: string, explicitLevel: number)
 	local robloxBP = player:FindFirstChild("Backpack")
 	if not robloxBP then return end
 
@@ -151,6 +152,28 @@ local function giveToolToPlayer(player: Player, itemName: string, rarity: string
 
 	tool:SetAttribute("Rarity", rarity)
 	tool:SetAttribute("BrainrotName", itemName)
+	
+	-- ── FIX: Use the exact level passed to the function ──
+	local savedLevel = explicitLevel or 1
+	tool:SetAttribute("Level", savedLevel)
+	
+	-- ── UPDATE THE TOOL'S OVERHEAD UI ──
+	local statsGui = tool:FindFirstChild("StatsGui", true)
+	if statsGui and statsGui:FindFirstChild("Frame") then
+		statsGui.Enabled = true
+		local frame = statsGui.Frame
+		
+		local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+		local baseRate = BrainrotData.GetRate(itemName, "None") or 0
+		local income = math.floor(math.max(1, (baseRate * 0.1)) * savedLevel)
+		
+		if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = itemName end
+		if frame:FindFirstChild("Class") then frame.Class.Text = rarity:upper() end
+		if frame:FindFirstChild("Level") then frame.Level.Text = "Lv." .. savedLevel end
+		if frame:FindFirstChild("Rate") then frame.Rate.Text = "$" .. income .. "/s" end
+	end
+	-- ─────────────────────────────────────────────────────
+
 	tool.Parent = robloxBP
 
 	if not playerTools[player] then playerTools[player] = {} end
@@ -343,13 +366,28 @@ end
 function CollectionManager.getBackpack(player: Player) return playerBackpacks[player] end
 function CollectionManager.setBackpack(player: Player, bp) playerBackpacks[player] = bp end
 
-function CollectionManager.addToBackpack(player: Player, name: string, rarity: string): boolean
-	local bp = playerBackpacks[player]
-	if not bp then return false end
-	table.insert(bp, { Name = name, Rarity = rarity })
-	giveToolToPlayer(player, name, rarity)
-	CollectionManager.sendBackpackUpdate(player)
-	return true
+-- We added 'level' as the 4th argument
+function CollectionManager.addToBackpack(player, name, rarity, level)
+    local bp = CollectionManager.getBackpack(player) 
+    
+    if not bp then return false end
+    
+    local maxInv = GameConfig.MAX_INVENTORY or 50
+    if #bp >= maxInv then return false end
+
+    -- 1. Insert the item into the data table with its Level!
+    table.insert(bp, {
+        Name = name,
+        Rarity = rarity,
+        Level = level or 1 
+    })
+    
+    -- ── 2. THE FIX: ACTUALLY GIVE THE PHYSICAL TOOL ──
+    giveToolToPlayer(player, name, rarity)
+    -- ─────────────────────────────────────────────────
+    
+    CollectionManager.sendBackpackUpdate(player)
+    return true
 end
 
 function CollectionManager.removeFromBackpack(player: Player, index: number)
@@ -362,7 +400,7 @@ function CollectionManager.removeFromBackpack(player: Player, index: number)
 	end
 end
 
-function CollectionManager.removeHighestRarity(player: Player): ({ Name: string, Rarity: string })?
+function CollectionManager.removeHighestRarity(player: Player): ({ Name: string, Rarity: string, Level: number })?
 	local bp = playerBackpacks[player]
 	if not bp or #bp == 0 then return nil end
 
@@ -376,10 +414,19 @@ function CollectionManager.removeHighestRarity(player: Player): ({ Name: string,
 	end
 
 	local item = bp[bestIdx]
+	
+	-- ── NEW: Ensure the level stays attached! ──
+	local returnItem = {
+		Name = item.Name,
+		Rarity = item.Rarity,
+		Level = item.Level or 1
+	}
+
 	removeToolFromPlayer(player, item.Name, item.Rarity)
 	table.remove(bp, bestIdx)
 	CollectionManager.sendBackpackUpdate(player)
-	return item
+	
+	return returnItem
 end
 
 function CollectionManager.sendBackpackUpdate(player: Player)
@@ -400,10 +447,23 @@ function CollectionManager.clearCarried(player: Player)
 	CollectionManager.sendCarriedUpdate(player)
 end
 
-function CollectionManager.addToCarried(player, name, rarity, templateObj): boolean
+function CollectionManager.addToCarried(player: Player, name: string, rarity: string, templateObj: Instance): boolean
 	local carried = playerCarried[player]
 	if not carried then return false end
-	if #carried >= GameConfig.MAX_BACKPACK then return false end
+
+	-- Safer way to get Max Carry
+	local maxCarry = 1 -- Default fallback
+	local baseMgr = CollectionManager._baseMgr
+	
+	if baseMgr then
+		local pd = baseMgr.getData(player)
+		if pd and pd.OtherData and pd.OtherData.Carry then
+			maxCarry = pd.OtherData.Carry
+		end
+	end
+
+	if #carried >= maxCarry then return false end
+
 	table.insert(carried, { Name = name, Rarity = rarity })
 	attachCarriedVisual(player, templateObj, name, rarity)
 	CollectionManager.sendCarriedUpdate(player)
@@ -414,25 +474,32 @@ function CollectionManager.depositCarried(player: Player)
 	local carried = playerCarried[player]
 	if not carried or #carried == 0 then return end
 
-	local bp = playerBackpacks[player]
-	if not bp then
-		playerBackpacks[player] = {}
-		bp = playerBackpacks[player]
-	end
-
-	local count = #carried
+	local count = 0
+	
+	-- ── FIX: Route safezone drops through the same system as base pickups ──
 	for _, item in carried do
-		table.insert(bp, item)
-		giveToolToPlayer(player, item.Name, item.Rarity)
+		-- This automatically assigns Level 1 to wild items and physically gives the Tool
+		if CollectionManager.addToBackpack(player, item.Name, item.Rarity, 1) then
+			count += 1
+		end
 	end
+	-- ────────────────────────────────────────────────────────────────────────
+	
 	table.clear(carried)
-
 	removeCarriedVisual(player)
-	CollectionManager.sendBackpackUpdate(player)
+	
+	-- Update the UI
 	CollectionManager.sendCarriedUpdate(player)
 
+	-- Send the correct notification
 	local n = CollectionManager._remotes.NotifyPlayer
-	if n then n:FireClient(player, "Deposited " .. count .. " brainrot(s) into your backpack!") end
+	if n then 
+		if count > 0 then
+			n:FireClient(player, "Deposited " .. count .. " brainrot(s) into your backpack!") 
+		else
+			n:FireClient(player, "Backpack full! Couldn't deposit.")
+		end
+	end
 end
 
 function CollectionManager.sendCarriedUpdate(player: Player)
@@ -493,12 +560,50 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 
 	local innerModel = clone:FindFirstChildWhichIsA("Model") or clone
 
+	-- ── UI & STATS SECTION (Ground Spawn) ──
 	local extents = innerModel:FindFirstChild("ModelExtents")
 	if extents and extents:FindFirstChild("StatsGui") then
-		extents.StatsGui.Enabled = false
+		local statsGui = extents.StatsGui
+		statsGui.Enabled = true
+		local frame = statsGui:FindFirstChild("Frame")
+		
+		if frame then
+			local RARITY_COLORS = {
+				["Common"]    = Color3.fromRGB(200, 200, 200),
+				["Uncommon"]  = Color3.fromRGB(85, 255, 127),
+				["Rare"]      = Color3.fromRGB(0, 170, 255),
+				["Epic"]      = Color3.fromRGB(170, 85, 255),
+				["Legendary"] = Color3.fromRGB(255, 170, 0),
+			}
+
+			-- 1. Set Name and Rarity
+			if frame:FindFirstChild("BrainrotName") then 
+				frame.BrainrotName.Text = templateName 
+			end
+			
+			if frame:FindFirstChild("Class") then 
+				frame.Class.Text = rarity:upper()
+				frame.Class.TextColor3 = RARITY_COLORS[rarity] or Color3.new(1, 1, 1)
+			end
+			
+			-- 2. Calculate and Display $/s
+			if frame:FindFirstChild("Rate") then
+				-- We assume level 1 for wild items
+				local baseRate = require(ReplicatedStorage.Data.BrainrotData).GetRate(templateName, "None")
+				-- Using your BaseManager's formula: baseIncome = rate * 0.1
+				local income = math.floor(math.max(1, baseRate * 0.1)) 
+				
+				frame.Rate.Text = "$" .. income .. "/s"
+				frame.Rate.Visible = true
+			end
+
+			if frame:FindFirstChild("Level") then 
+				frame.Level.Text = "WILD" 
+			end
+		end
 	end
 
-	-- Massive Safety Net: Always finds a part to attach the Prompt to
+	-- ── PROMPT PARENTING SECTION ──
 	local promptParent = clone:FindFirstChild("Root") 
 		or innerModel:FindFirstChild("Root") 
 		or (clone:IsA("BasePart") and clone)
@@ -506,15 +611,17 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 		or clone:FindFirstChildWhichIsA("BasePart", true)
 		
 	if not promptParent then 
-		warn("[CollectionManager] Failed to find a BasePart to attach prompt for: " .. templateName)
+		warn("[CollectionManager] Failed to find a BasePart for: " .. templateName)
 		clone:Destroy() 
 		return 
 	end
 
+	-- Clear old scripts/prompts
 	for _, existing in clone:GetDescendants() do
 		if existing:IsA("ProximityPrompt") or existing:IsA("BaseScript") then existing:Destroy() end
 	end
 
+	-- Anchor everything
 	for _, p in clone:GetDescendants() do
 		if p:IsA("BasePart") then
 			p.Anchored = true
@@ -522,6 +629,7 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 		end
 	end
 
+	-- ── PROMPT & TIMER SECTION ──
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = "Pick Up"
 	prompt.ObjectText = templateName .. " (" .. rarity .. ")"
@@ -536,7 +644,8 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 
 	clone.Parent = getOrCreateContainer()
 
-	local duration = 30
+	-- Random duration between 30 and 60
+	local duration = math.random(30, 60)
 	local spawnTime = os.time()
 
 	task.spawn(function()
@@ -554,32 +663,40 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 				break
 			end
 			
-			if timeLabel then timeLabel.Text = tostring(remaining) .. "s" end
+			if timeLabel then 
+				timeLabel.Text = tostring(remaining) .. "s" 
+				-- Optional: Turn timer red when low
+				if remaining <= 10 then
+					timeLabel.TextColor3 = Color3.new(1, 0, 0)
+				end
+			end
 			task.wait(1)
 		end
 	end)
 
+	-- ── TRIGGER SECTION ──
 	prompt.Triggered:Connect(function(player)
 		local carried = playerCarried[player]
 		if not carried then return end
-		if #carried >= GameConfig.MAX_BACKPACK then
+		
+		-- FIX 1: Pass the actual 'rarity' variable, not "Divine"
+		local success = CollectionManager.addToCarried(player, templateName, rarity, template)
+		
+		if success then
+			clone:SetAttribute("PickedUp", true)
+			clone:Destroy()
+			
+			-- FIX 2: Correctly respawn normal wild brainrots
+			task.delay(GameConfig.BRAINROT_RESPAWN_DELAY, function()
+				CollectionManager.spawnSinglePickup(rarity, floorPart)
+			end)
+		else
+			-- If they try to pick up more than MAX_CARRY
 			local n = CollectionManager._remotes.NotifyPlayer
-			if n then n:FireClient(player, "Hands full! Deposit at the Safezone first.") end
-			return
+			if n then 
+				n:FireClient(player, "Hands full! Deposit at Safezone.") 
+			end
 		end
-
-		local added = CollectionManager.addToCarried(player, templateName, rarity, template)
-		if not added then return end
-
-		clone:SetAttribute("PickedUp", true) 
-		clone:Destroy()
-
-		local n = CollectionManager._remotes.NotifyPlayer
-		if n then n:FireClient(player, "Carrying " .. templateName .. " — return to Safezone! [" .. #carried .. "/" .. GameConfig.MAX_BACKPACK .. "]") end
-
-		task.delay(GameConfig.BRAINROT_RESPAWN_DELAY, function()
-			CollectionManager.spawnSinglePickup(rarity, floorPart)
-		end)
 	end)
 end
 
@@ -596,8 +713,19 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 
 	local innerModel = clone:FindFirstChildWhichIsA("Model") or clone
 
+	-- ── FIXED: Show Name and Rarity above the Divine item ──
 	local extents = innerModel:FindFirstChild("ModelExtents")
-	if extents and extents:FindFirstChild("StatsGui") then extents.StatsGui.Enabled = false end
+	if extents and extents:FindFirstChild("StatsGui") then
+		local statsGui = extents.StatsGui
+		statsGui.Enabled = true -- TURNED ON
+		local frame = statsGui:FindFirstChild("Frame")
+		if frame then
+			if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = templateName end
+			if frame:FindFirstChild("Class") then frame.Class.Text = "DIVINE" end
+			if frame:FindFirstChild("Level") then frame.Level.Text = "???" end
+			if frame:FindFirstChild("Rate") then frame.Rate.Text = "ULTRA RARE" end
+		end
+	end
 
 	local promptParent = clone:FindFirstChild("Root") 
 		or innerModel:FindFirstChild("Root") 
@@ -611,6 +739,7 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 		return 
 	end
 
+	-- (Rest of the code remains the same: prompts, timer, and cleanup)
 	for _, existing in clone:GetDescendants() do
 		if existing:IsA("ProximityPrompt") or existing:IsA("BaseScript") then existing:Destroy() end
 	end
@@ -636,7 +765,8 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 
 	clone.Parent = getOrCreateContainer()
 
-	local duration = 30
+	-- Divine items also get a random timer (maybe even longer?)
+	local duration = math.random(30, 60)
 	local spawnTime = os.time()
 
 	task.spawn(function()
