@@ -61,8 +61,8 @@ end
 
 -- Carried sync
 if remotes.UpdateCarried then
-	remotes.UpdateCarried.OnClientEvent:Connect(function(carried)
-		HUDClient.updateCarried(carried)
+	remotes.UpdateCarried.OnClientEvent:Connect(function(carried, maxCarry)
+		HUDClient.updateCarried(carried, maxCarry)
 	end)
 end
 

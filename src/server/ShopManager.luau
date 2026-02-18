@@ -36,43 +36,54 @@ function ShopManager.init(config, remotes, baseManager, collectionManager)
 	end
 
 	-- ── CARRY UPGRADE LOGIC ──
+	-- ── CARRY UPGRADE LOGIC ──
 	if remotes.BuyCarry then
 		remotes.BuyCarry.OnServerEvent:Connect(function(player)
+			-- 1. Get Data
 			local pd = baseMgr.getData(player)
 			if not pd then return end
 
 			local currentCarry = pd.OtherData.Carry or 1
 			local maxCarry = GameConfig.MAX_CARRY_LEVEL or 10
 
+			-- 2. Check if Maxed
 			if currentCarry >= maxCarry then
-				if remotes.NotifyPlayer then
-					remotes.NotifyPlayer:FireClient(player, "Carry Capacity is MAXED OUT!")
-				end
+				local n = remotes.NotifyPlayer
+				if n then n:FireClient(player, "Carry Capacity is MAXED OUT!") end
 				return
 			end
 
-			-- Doubling Math: BaseCost * (2 ^ (CurrentLevel - 1))
+			-- 3. Calculate Cost (Base * 2^(Level-1))
 			local baseCost = GameConfig.CARRY_BASE_COST or 2000
-			local cost = baseCost * math.pow(2, currentCarry - 1)
+			local cost = baseCost * math.pow(3, currentCarry - 1) 
+			-- Ensure you floor it so you don't get decimals like $1,250,000.50
+			cost = math.floor(cost)
 
+			-- 4. Attempt Purchase
 			if baseMgr.spendMoney(player, cost) then
 				pd.OtherData.Carry = currentCarry + 1
 				
-				if remotes.NotifyPlayer then
-					remotes.NotifyPlayer:FireClient(player, "Carry Capacity Upgraded to " .. pd.OtherData.Carry .. "!")
+				-- Notify
+				local n = remotes.NotifyPlayer
+				if n then n:FireClient(player, "✅ Upgraded Carry to " .. pd.OtherData.Carry .. "!") end
+				
+				-- 5. CRITICAL FIX: Use the 'collectionMgr' variable we defined in init!
+				if collectionMgr then
+					collectionMgr.sendCarriedUpdate(player)
+				else
+					warn("⚠️ [ShopManager] collectionMgr is nil! Cannot sync HUD.")
 				end
 				
-				-- Force a UI update so the HUD refreshes immediately
-				collectionMgr.sendCarriedUpdate(player)
-				print("✅ [ShopManager] Upgraded " .. player.Name .. " to " .. pd.OtherData.Carry)
+				print("✅ [ShopManager] " .. player.Name .. " upgraded carry to " .. pd.OtherData.Carry)
 			else
-				if remotes.NotifyPlayer then
-					remotes.NotifyPlayer:FireClient(player, "Need $" .. cost .. " to upgrade Carry Capacity.")
-				end
+				-- Failed
+				local n = remotes.NotifyPlayer
+				if n then n:FireClient(player, "Need $" .. cost .. " to upgrade!") end
 			end
 		end)
+	else
+		warn("❌ [ShopManager] BuyCarry remote NOT FOUND in Remotes table!")
 	end
-	-- ─────────────────────────
 end
 
 -- ── Speed Shop Prompt Generator ────────────────────────────────────────────────

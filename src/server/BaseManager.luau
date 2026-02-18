@@ -149,11 +149,21 @@ end
 
 function BaseManager.loadData(player: Player)
 	local key = "PlayerData_" .. player.UserId
+
+	if not dataStore then
+		warn("[BaseManager] dataStore is nil — using default data for " .. player.Name .. ". Enable API Services in Game Settings!")
+		playerData[player] = deepCopy(DefaultData)
+		return playerData[player]
+	end
+
 	local success, data = pcall(function() return dataStore:GetAsync(key) end)
 
 	if success and data then
 		playerData[player] = data
 	else
+		if not success then
+			warn("[BaseManager] GetAsync failed for " .. player.Name .. ": " .. tostring(data))
+		end
 		playerData[player] = deepCopy(DefaultData)
 	end
 
@@ -168,7 +178,11 @@ end
 
 function BaseManager.saveData(player: Player)
 	local pd = playerData[player]
-	if not pd or not dataStore then return end
+	if not pd then return end
+	if not dataStore then
+		warn("[BaseManager] dataStore is nil — save skipped for " .. player.Name .. ". Enable API Services in Game Settings!")
+		return
+	end
 
 	local currentBp = collectionMgr.getBackpack(player)
 	if currentBp then pd.Brainrots.BrainrotTools = table.clone(currentBp) end
@@ -288,7 +302,7 @@ function BaseManager.rebuildBase(player: Player)
 
 	if pd.Brainrots.BrainrotTools then
 		for _, item in pairs(pd.Brainrots.BrainrotTools) do
-			collectionMgr.addToBackpack(player, item.Name, item.Rarity)
+			collectionMgr.addToBackpack(player, item.Name, item.Rarity, item.Level)
 		end
 	end
 

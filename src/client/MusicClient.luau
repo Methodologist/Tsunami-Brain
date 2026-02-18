@@ -12,12 +12,12 @@
 --  MusicClient logic
 --------------------------------------------------------------------------------
 
-local player = game:GetService("Players").LocalPlayer -- Re-assert the player
-playerGui = player:WaitForChild("PlayerGui", 20)
-
 local Players      = game:GetService("Players")
 local SoundService = game:GetService("SoundService")
 local TweenService = game:GetService("TweenService")
+
+local player    = Players.LocalPlayer
+local playerGui -- assigned in createUI / init
 
 -- Correcting the References:
 -- 1. Get the HUDClient which is a SIBLING (parent of this script)

@@ -93,6 +93,7 @@ GameConfig.FLOOR_COSTS = {
 --  Carry Shop
 --------------------------------------------------------------------------------
 GameConfig.CARRY_BASE_COST = 2000 
+GameConfig.CARRY_BASE_COST = 500000
 GameConfig.MAX_CARRY_LEVEL = 10 -- Prevents them from carrying 999 and lagging the server
 
 --------------------------------------------------------------------------------
@@ -129,6 +130,10 @@ GameConfig.REMOTES = {
 	BuySpeed       = "BuySpeed",
 	BuyCarry       = "BuyCarry",
 	NotifyPlayer   = "NotifyPlayer",
+
+	BatSwingRemote = "BatSwingRemote",
+    BatHitConfirm  = "BatHitConfirm",
+    BatHitBindable = "BatHitBindable",
 }
 
 --------------------------------------------------------------------------------

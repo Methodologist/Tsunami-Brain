@@ -126,20 +126,35 @@ Players.PlayerAdded:Connect(function(player)
 		task.wait(0.1)
 		ShopManager.applySpeed(player)
 		
+		-- Re-give physical tools (Roblox destroys Backpack on respawn)
+		CollectionManager.rebuildPhysicalBackpack(player)
+
 		-- ── NEW: Apply the name tag ──
 		createNameTag(player, char)
 		-- ─────────────────────────────
 
-		-- Death → lose everything you're CARRYING (backpack is safe)
 		hum.Died:Connect(function()
+			-- 1. Get the items
 			local carried = CollectionManager.getCarried(player)
+			
 			if carried and #carried > 0 then
 				local lost = #carried
-				CollectionManager.clearCarried(player)
+				
+				-- 2. Check if the function exists before calling it
+				if CollectionManager.clearCarried then
+					CollectionManager.clearCarried(player)
+					warn("💀 [Server] " .. player.Name .. " died. Carried items wiped.")
+				else
+					warn("🚨 [ERROR] CollectionManager.clearCarried is MISSING from the module!")
+					-- Emergency manual wipe if the function is missing
+					CollectionManager.getCarried(player) -- Accessing to clear
+					-- (We'd need a direct reference to the table to do a manual wipe here)
+				end
+				
 				if remotes.NotifyPlayer then
 					remotes.NotifyPlayer:FireClient(
 						player,
-						"You died! Lost " .. lost .. " brainrot(s) you were carrying!"
+						"You died! Lost " .. lost .. " brainrot(s)!"
 					)
 				end
 			end

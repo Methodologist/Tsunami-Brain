@@ -1,12 +1,6 @@
 --------------------------------------------------------------------------------
---  HUDClient  –  Notifications & alerts into EXISTING StarterGui elements
---  Does NOT create any ScreenGui — the game already has:
---      • PlayerGui.CentreNotification or PlayerGui.Notification  (toast messages)
---      • PlayerGui.GlobalNotifications  (rare find popups)
---      • PlayerGui.ScreenGui.Cash       (money and speed display)
---
---  Inventory display uses the default Roblox backpack bar — no custom bar.
---  Tracks backpack + carried state locally so other client modules can query.
+--  HUDClient – Notifications, Inventory Sync, & Shop UI Logic
+--  ROBUST VERSION: Separates UI Display from Input Logic to prevent freezing.
 --------------------------------------------------------------------------------
 
 local Players                = game:GetService("Players")
@@ -18,13 +12,19 @@ local HUDClient = {}
 local GameConfig
 local remotes
 local player    = Players.LocalPlayer
-local playerGui: PlayerGui
+local playerGui
 
--- Local state mirrors (updated by server remotes)
-local localBackpack: { { Name: string, Rarity: string } } = {}
-local localCarried:  { { Name: string, Rarity: string } } = {}
+-- ── State Mirrors ──────────────────────────────────────────────────────────────
+local localBackpack   = {} 
+local localCarried    = {}
+local currentMaxCarry = 1 -- Default memory
 
--- ── Rarity colours ─────────────────────────────────────────────────────────────
+-- ── UI References (Cached for speed) ───────────────────────────────────────────
+local tabsGui         = nil
+local notificationGui = nil
+local globalNotifGui  = nil
+
+-- ── Rarity Colors ──────────────────────────────────────────────────────────────
 local RARITY_COLORS = {
 	Common    = Color3.fromRGB(180, 180, 180),
 	Uncommon  = Color3.fromRGB(85, 255, 127),
@@ -37,204 +37,142 @@ local RARITY_COLORS = {
 }
 
 -- ═══════════════════════════════════════════════════════════════════════════════
---  Existing GUI references  (notifications)
+--  1. UI FINDER (Runs once at startup)
 -- ═══════════════════════════════════════════════════════════════════════════════
-
-local notificationGui: ScreenGui?
-local globalNotifGui:  ScreenGui?
-
 local function findGuis()
 	playerGui = player:WaitForChild("PlayerGui", 10)
-	if not playerGui then
-		warn("[HUDClient] PlayerGui not found!")
-		return
-	end
+	if not playerGui then warn("[HUDClient] PlayerGui missing!") return end
 
-	notificationGui = playerGui:WaitForChild("CentreNotification", 15)
-		or playerGui:FindFirstChild("Notification")
-	globalNotifGui  = playerGui:WaitForChild("GlobalNotifications", 15)
-
-	if not notificationGui then warn("[HUDClient] No notification GUI found") end
-	if not globalNotifGui  then warn("[HUDClient] PlayerGui.GlobalNotifications not found") end
+	-- Find the main containers
+	tabsGui = playerGui:WaitForChild("Tabs", 5)
+	notificationGui = playerGui:WaitForChild("CentreNotification", 5) or playerGui:FindFirstChild("Notification")
+	globalNotifGui  = playerGui:WaitForChild("GlobalNotifications", 5)
+	
+	if not tabsGui then warn("[HUDClient] 'Tabs' ScreenGui not found!") end
 end
 
 -- ═══════════════════════════════════════════════════════════════════════════════
---  Notifications  →  existing StarterGui elements
+--  2. NOTIFICATIONS & ALERTS
 -- ═══════════════════════════════════════════════════════════════════════════════
-
-function HUDClient.showNotification(text: string, color: Color3?, duration: number?)
+function HUDClient.showNotification(text, color, duration)
 	if notificationGui then
 		local label = notificationGui:FindFirstChildWhichIsA("TextLabel", true)
 		if label then
-			label.Text       = text
-			label.TextColor3 = color or Color3.fromRGB(255, 255, 255)
-			label.Visible    = true
-
-			if label.Parent and label.Parent:IsA("GuiObject") then
-				label.Parent.Visible = true
-			end
+			label.Text = text
+			label.TextColor3 = color or Color3.new(1,1,1)
+			label.Visible = true
+			if label.Parent and label.Parent:IsA("GuiObject") then label.Parent.Visible = true end
 			notificationGui.Enabled = true
 
 			task.delay(duration or 3, function()
-				if label and label.Text == text then
+				if label.Text == text then
 					label.Visible = false
-					if label.Parent and label.Parent:IsA("GuiObject") then
-						label.Parent.Visible = false
-					end
+					if label.Parent and label.Parent:IsA("GuiObject") then label.Parent.Visible = false end
 				end
 			end)
-			return
 		end
 	end
+end
 
-	print("[Notification] " .. text)
+function HUDClient.showGlobalAlert(pName, bName, rarity)
+	HUDClient.showNotification(pName .. " found " .. bName .. " (" .. rarity .. ")!", RARITY_COLORS[rarity])
 end
 
 -- ═══════════════════════════════════════════════════════════════════════════════
---  Global Alert  →  existing "GlobalNotifications" ScreenGui
+--  3. SHOP DISPLAY LOGIC (Carry & Speed)
 -- ═══════════════════════════════════════════════════════════════════════════════
 
-function HUDClient.showGlobalAlert(playerName: string, brainrotName: string, rarity: string)
-	local message = playerName .. " FOUND A " .. string.upper(rarity)
-		.. " " .. string.upper(brainrotName) .. "!"
-	local col = RARITY_COLORS[rarity] or Color3.fromRGB(255, 255, 255)
-
-	if globalNotifGui then
-		local label = globalNotifGui:FindFirstChildWhichIsA("TextLabel", true)
-		if label then
-			label.Text            = message
-			label.TextColor3      = col
-			label.Visible         = true
-			globalNotifGui.Enabled = true
-
-			if label.Parent and label.Parent:IsA("GuiObject") then
-				label.Parent.Visible = true
-			end
-
-			TweenService:Create(label, TweenInfo.new(0.3, Enum.EasingStyle.Sine, Enum.EasingDirection.Out, 2, true), {
-				TextTransparency = 0.3,
-			}):Play()
-
-			task.delay(5, function()
-				if label then
-					label.Visible         = false
-					label.TextTransparency = 0
-					if label.Parent and label.Parent:IsA("GuiObject") then
-						label.Parent.Visible = false
-					end
-				end
-			end)
-			return
-		end
-	end
-
-	print("[GLOBAL ALERT] " .. message)
-end
-
--- ═══════════════════════════════════════════════════════════════════════════════
---  Backpack & Carried sync  (data only)
--- ═══════════════════════════════════════════════════════════════════════════════
-
-function HUDClient.updateBackpack(backpack: { { Name: string, Rarity: string } })
-	localBackpack = backpack
-end
-
-function HUDClient.getBackpack(): { { Name: string, Rarity: string } }
-	return localBackpack
-end
-
-function HUDClient.getBackpackCount(): number
-	return #localBackpack
-end
-
-function HUDClient.updateCarried(carried, maxCarry)
-	localCarried = carried
-	
-	-- 1. Update the Main HUD (the 0/1 display)
-	if playerGui then
-		local tabs = playerGui:FindFirstChild("Tabs", true)
-		local label = tabs and tabs:FindFirstChild("Carrying", true) and tabs.Carrying:FindFirstChild("CarryingAmount", true)
-			
-		if label and label:IsA("TextLabel") then
-			-- WE MUST USE maxCarry HERE! If it's nil, we use 1 as a last resort.
-			label.Text = #carried .. "/" .. (maxCarry or 1)
-			print("📊 [HUDClient] Final HUD Sync: " .. label.Text)
-		end
-	end
-	
-	-- 2. Update the Shop UI (the "1 Items" -> "2 Items" text)
-	if updateCarryDisplays then
-		updateCarryDisplays(maxCarry or 1)
-	end
-end
-
-function HUDClient.getCarried(): { { Name: string, Rarity: string } }
-	return localCarried
-end
-
-function HUDClient.getCarriedCount(): number
-	return #localCarried
-end
-
--- ═══════════════════════════════════════════════════════════════════════════════
---  Stats UI Sync (Money, Speed, & Shop Buttons)
--- ═══════════════════════════════════════════════════════════════════════════════
-
--- ═══════════════════════════════════════════════════════════════════════════════
---  Stats UI Sync (Money, Speed, & Shop Buttons)
--- ═══════════════════════════════════════════════════════════════════════════════
-
--- Number Formatter (e.g., 15000 -> 15k, 2500000 -> 2.5M)
-local SUFFIXES = {"", "k", "M", "B", "T", "Qd", "Qn", "Sx", "Sp", "Oc", "No", "Dc"}
+local SUFFIXES = {"", "k", "M", "B", "T"}
 local function formatMoney(n)
 	if n < 1000 then return tostring(math.floor(n)) end
 	local i = math.floor(math.log10(n) / 3)
-	if i > #SUFFIXES - 1 then i = #SUFFIXES - 1 end
-	return string.format("%.2f %s", n / (10^(i*3)), SUFFIXES[i+1])
+	return string.format("%.2f %s", n / (10^(i*3)), SUFFIXES[i+1] or "")
 end
 
--- 2. DYNAMIC SHOP UI UPDATER
+local function updateCarryDisplays(capacityLimit)
+	if not tabsGui then return end
+	local shop = tabsGui:FindFirstChild("CarryShop")
+	if not shop then return end
+	
+	local frame = shop:FindFirstChild("Carry")
+	if not frame then return end
+	
+	-- 1. Find the Text Object (Label OR Button)
+	local buyFrame = frame:FindFirstChild("Buy")
+	local priceText = nil
+	
+	if buyFrame then
+		-- Try to find a Label first, otherwise use the Button itself
+		priceText = buyFrame:FindFirstChildWhichIsA("TextLabel", true) 
+			or buyFrame:FindFirstChildWhichIsA("TextButton", true)
+	end
+	
+	-- Default to 1 if nil
+	local currentLimit = capacityLimit or currentMaxCarry or 1
+	local maxLevel = GameConfig.MAX_CARRY_LEVEL or 10
+	
+	if frame then
+		-- Update Capacity Text
+		if frame:FindFirstChild("CurrentCarry") then 
+			frame.CurrentCarry.Text = currentLimit .. " Items" 
+		end
+		
+		if frame:FindFirstChild("NextCarry") then 
+			if currentLimit >= maxLevel then
+				frame.NextCarry.Text = "MAX"
+			else
+				frame.NextCarry.Text = (currentLimit + 1) .. " Items" 
+			end
+		end
+		
+		-- Update Price Text
+		if priceText then
+			if currentLimit >= maxLevel then
+				priceText.Text = "SOLD OUT"
+			else
+				-- Formula: 500k * 2^(Level - 1)
+				-- Level 1: 500k
+				-- Level 2: 1M
+				-- Level 3: 2M
+				local base = GameConfig.CARRY_BASE_COST or 500000
+				local cost = base * math.pow(3, currentLimit - 1)
+				priceText.Text = "$" .. formatMoney(cost)
+			end
+		end
+	end
+end
+
 local function updateShopDisplays(currentSpeedLevel)
-	-- FIX: Find the frame inside the function
-	local tabs = playerGui:FindFirstChild("Tabs", true)
-	local shopFrame = tabs and tabs:FindFirstChild("SpeedShop")
+	if not tabsGui then return end
+	local shopFrame = tabsGui:FindFirstChild("SpeedShop")
 	if not shopFrame then return end
 	
 	local level = currentSpeedLevel or 0
-    -- ... rest of your function logic is perfect
 	
 	local function updateTier(frameName, amount)
 		local frame = shopFrame:FindFirstChild(frameName)
 		if not frame then return end
 		
-		local currSpeedLabel = frame:FindFirstChild("CurrentSpeed")
-		local nextSpeedLabel = frame:FindFirstChild("NextSpeed")
-		local buyFrame = frame:FindFirstChild("Buy")
-		local priceText = buyFrame and (buyFrame:FindFirstChildWhichIsA("TextLabel", true) or buyFrame:FindFirstChildWhichIsA("TextButton", true))
+		local currL = frame:FindFirstChild("CurrentSpeed")
+		local nextL = frame:FindFirstChild("NextSpeed")
+		local buyF  = frame:FindFirstChild("Buy")
+		local pText = buyF and (buyF:FindFirstChildWhichIsA("TextLabel", true) or buyF:FindFirstChildWhichIsA("TextButton", true))
 		
-		if currSpeedLabel then 
-			currSpeedLabel.Text = tostring(GameConfig.BASE_WALK_SPEED + level) .. " Speed" 
-		end
-		if nextSpeedLabel then 
-			nextSpeedLabel.Text = tostring(GameConfig.BASE_WALK_SPEED + level + amount) .. " Speed" 
-		end
+		local baseSpd = GameConfig.BASE_WALK_SPEED or 18
 		
-		if priceText then
-			if level + amount > GameConfig.MAX_SPEED_LEVEL then
-				priceText.Text = "MAX"
+		if currL then currL.Text = tostring(baseSpd + level) .. " Speed" end
+		if nextL then nextL.Text = tostring(baseSpd + level + amount) .. " Speed" end
+		
+		if pText then
+			if level + amount > (GameConfig.MAX_SPEED_LEVEL or 100) then
+				pText.Text = "MAX"
 			else
-				-- ── DOUBLING FORMULA ──
 				local baseCost = GameConfig.SPEED_BASE_COST or 800
 				local totalCost = 0
-
-				-- If level is 0, we want level 1, 2, 3...
-				-- We use 'i' to offset from the current level
 				for i = 0, (amount - 1) do
-					local power = level + i
-					totalCost += baseCost * math.pow(2, power)
+					totalCost += baseCost * math.pow(2, level + i)
 				end
-
-				priceText.Text = "$" .. formatMoney(totalCost)
+				pText.Text = "$" .. formatMoney(totalCost)
 			end
 		end
 	end
@@ -244,152 +182,164 @@ local function updateShopDisplays(currentSpeedLevel)
 	updateTier("Speed3", 10)
 end
 
-local function updateCarryDisplays(currentCarry)
-    local tabs = playerGui:FindFirstChild("Tabs", true)
-    local shop = tabs and tabs:FindFirstChild("CarryShop")
-    if not shop then return end
-    
-    local frame = shop:FindFirstChild("Carry")
-    local priceText = frame and frame:FindFirstChild("Buy") and frame.Buy:FindFirstChildWhichIsA("TextLabel", true)
-    
-    if frame then
-        if frame:FindFirstChild("CurrentCarry") then frame.CurrentCarry.Text = currentCarry .. " Items" end
-        if frame:FindFirstChild("NextCarry") then frame.NextCarry.Text = (currentCarry + 1) .. " Items" end
-        if priceText then
-            local cost = (GameConfig.CARRY_BASE_COST or 2000) * math.pow(2, currentCarry - 1)
-            priceText.Text = "$" .. formatMoney(cost)
-        end
-    end
+-- ═══════════════════════════════════════════════════════════════════════════════
+--  4. DATA SYNC (The "Radio Receiver")
+-- ═══════════════════════════════════════════════════════════════════════════════
+
+function HUDClient.updateBackpack(backpack)
+	localBackpack = backpack
 end
 
-local function setupStatsUI()
-	local screenGui = playerGui and playerGui:WaitForChild("ScreenGui", 10)
-	local tabsGui = playerGui and playerGui:WaitForChild("Tabs", 10)
-	local shopFrame = tabsGui and tabsGui:WaitForChild("SpeedShop", 10)
+function HUDClient.updateCarried(carried, maxCarry)
+	localCarried = carried
 	
-	-- 1. MONEY DISPLAY
-	if screenGui then
-		local cashFrame = screenGui:WaitForChild("Cash", 10)
-		local moneyLabel = cashFrame and cashFrame:FindFirstChild("Money")
-		
-		if moneyLabel then
-			task.spawn(function()
-				local leaderstats = player:WaitForChild("leaderstats", 15)
-				local moneyValue = leaderstats and leaderstats:WaitForChild("Money", 10)
-				if not moneyValue then return end
-
-				moneyLabel.Text = "$" .. formatMoney(moneyValue.Value)
-				moneyValue.Changed:Connect(function(newValue)
-					moneyLabel.Text = "$" .. formatMoney(newValue)
-				end)
-			end)
-		end
+	-- 1. SAVE TO MEMORY
+	if maxCarry then currentMaxCarry = maxCarry end
+	
+	-- 2. Update HUD
+	if tabsGui then
+		local label = tabsGui:FindFirstChild("Carrying", true) and tabsGui.Carrying:FindFirstChild("CarryingAmount", true)
+		if label then label.Text = #carried .. "/" .. currentMaxCarry end
 	end
+	
+	-- 3. Update Shop
+	updateCarryDisplays(currentMaxCarry)
+end
 
-	-- 3. SPEED & SHOP HOOKS
-	if screenGui then
-		local cashFrame = screenGui:WaitForChild("Cash", 10)
-		local speedLabel = cashFrame and cashFrame:FindFirstChild("Speed")
+-- ═══════════════════════════════════════════════════════════════════════════════
+--  5. PROMPT & BUTTON WIRING (Guaranteed Connection)
+-- ═══════════════════════════════════════════════════════════════════════════════
 
-		if speedLabel then
-			local function hookCharacterSpeed(character)
-				local humanoid = character:WaitForChild("Humanoid", 5)
-				if not humanoid then return end
-
-				local function onSpeedChanged()
-					local currentSpeed = humanoid.WalkSpeed
-					speedLabel.Text = "⚡ " .. tostring(math.floor(currentSpeed))
-					
-					-- FIX: Use 18 as the true floor if that's your starting speed
-					local base = GameConfig.BASE_WALK_SPEED or 18
-					local calculatedLevel = math.floor(currentSpeed - base)
-					
-					if calculatedLevel < 0 then calculatedLevel = 0 end
-					
-					updateShopDisplays(calculatedLevel)
-				end
-
-				onSpeedChanged()
-				humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(onSpeedChanged)
-			end
-
-			if player.Character then hookCharacterSpeed(player.Character) end
-			player.CharacterAdded:Connect(hookCharacterSpeed)
-		end
-	end
-
-	-- ── 4. PROMPT HANDLING (GLOBAL) ──
-	-- This sits OUTSIDE all IF blocks so it always works!
+local function setupInteractions()
 	ProximityPromptService.PromptTriggered:Connect(function(prompt, tp)
 		if tp ~= player then return end
+		
+		print("🔘 [HUDClient] Prompt Triggered: " .. prompt.Name)
+		
+		if not tabsGui then 
+			warn("⚠️ TabsGui not found yet!") 
+			return 
+		end
 		
 		if prompt.Name == "SpeedPrompt" then
 			local sShop = tabsGui:FindFirstChild("SpeedShop")
 			if sShop then sShop.Visible = true end
+			
 		elseif prompt.Name == "CarryPrompt" then 
 			local cShop = tabsGui:FindFirstChild("CarryShop")
 			if cShop then 
 				cShop.Visible = true 
-				-- Forces a refresh so prices are accurate immediately
-				remotes.UpdateCarried:FireServer() 
+				
+				-- 1. Show whatever we currently remember
+				updateCarryDisplays(currentMaxCarry)
+				
+				-- 2. Ask the server for the absolute latest numbers
+				if remotes.UpdateCarried then
+					remotes.UpdateCarried:FireServer()
+				end
 			end
+			
+		elseif prompt.Name == "SellPrompt" then
+			-- Optional: Trigger sell animation?
 		end
 	end)
 
-	-- ── 5. SPEED SHOP WIRING ──
-	if shopFrame then
-		local function wireBuyButton(tierName)
-			local tierFrame = shopFrame:FindFirstChild(tierName)
-			local buyFrame = tierFrame and tierFrame:FindFirstChild("Buy")
-			local btn = buyFrame and buyFrame:FindFirstChildWhichIsA("TextButton", true)
+	if tabsGui then
+		local carryShop = tabsGui:WaitForChild("CarryShop", 5)
+		if carryShop then
+			local close = carryShop:FindFirstChild("Close")
+			if close then close.Activated:Connect(function() carryShop.Visible = false end) end
 			
-			if btn then
-				btn.Activated:Connect(function()
-					remotes.BuySpeed:FireServer(tierName)
-				end)
+			local buyBtn = carryShop:FindFirstChild("Carry") and carryShop.Carry:FindFirstChild("Buy") and carryShop.Carry.Buy:FindFirstChildWhichIsA("TextButton", true)
+			if buyBtn then
+				buyBtn.Activated:Connect(function() remotes.BuyCarry:FireServer() end)
 			end
 		end
-
-		wireBuyButton("Speed1")
-		wireBuyButton("Speed2")
-		wireBuyButton("Speed3")
-		
-		local closeBtn = shopFrame:FindFirstChild("Close")
-		if closeBtn then
-			closeBtn.Activated:Connect(function() shopFrame.Visible = false end)
-		end
 	end
 
-	-- ── 6. CARRY SHOP WIRING ──
-	local carryShop = tabsGui:FindFirstChild("CarryShop")
-	if carryShop then
-		local carryFrame = carryShop:FindFirstChild("Carry")
-		local buyBtn = carryFrame and carryFrame:FindFirstChild("Buy") and carryFrame.Buy:FindFirstChildWhichIsA("TextButton", true)
-		
-		if buyBtn then
-			buyBtn.Activated:Connect(function()
-				remotes.BuyCarry:FireServer()
-			end)
-		end
-		
-		local cClose = carryShop:FindFirstChild("Close")
-		if cClose then
-			cClose.Activated:Connect(function() carryShop.Visible = false end)
+	if tabsGui then
+		local speedShop = tabsGui:WaitForChild("SpeedShop", 5)
+		if speedShop then
+			local close = speedShop:FindFirstChild("Close")
+			if close then close.Activated:Connect(function() speedShop.Visible = false end) end
+			
+			local function link(tierName)
+				local f = speedShop:FindFirstChild(tierName)
+				local b = f and f:FindFirstChild("Buy") and f.Buy:FindFirstChildWhichIsA("TextButton", true)
+				if b then b.Activated:Connect(function() remotes.BuySpeed:FireServer(tierName) end) end
+			end
+			link("Speed1"); link("Speed2"); link("Speed3")
 		end
 	end
-end -- This ends setupStatsUI
+end
+
+local function setupStatHooks()
+	if not playerGui then return end
+	local screenGui = playerGui:WaitForChild("ScreenGui", 5)
+	if not screenGui then return end
+	
+	local cashFrame = screenGui:FindFirstChild("Cash")
+	local speedLabel = cashFrame and cashFrame:FindFirstChild("Speed")
+	
+	if speedLabel then
+		local function hook(char)
+			local hum = char:WaitForChild("Humanoid", 10)
+			if not hum then return end
+			
+			local function update()
+				local s = hum.WalkSpeed
+				speedLabel.Text = "⚡ " .. math.floor(s)
+				
+				local base = GameConfig.BASE_WALK_SPEED or 18
+				local lvl = math.floor(s - base)
+				if lvl < 0 then lvl = 0 end
+				updateShopDisplays(lvl)
+			end
+			
+			update()
+			hum:GetPropertyChangedSignal("WalkSpeed"):Connect(update)
+		end
+		
+		if player.Character then hook(player.Character) end
+		player.CharacterAdded:Connect(hook)
+	end
+	
+	local moneyLabel = cashFrame and cashFrame:FindFirstChild("Money")
+	if moneyLabel then
+		task.spawn(function()
+			local ls = player:WaitForChild("leaderstats", 10)
+			local m = ls and ls:WaitForChild("Money", 10)
+			if m then
+				moneyLabel.Text = "$" .. formatMoney(m.Value)
+				m.Changed:Connect(function(v) moneyLabel.Text = "$" .. formatMoney(v) end)
+			end
+		end)
+	end
+end
 
 -- ═══════════════════════════════════════════════════════════════════════════════
---  Init
+--  INIT
 -- ═══════════════════════════════════════════════════════════════════════════════
 
 function HUDClient.init(config, remotesTable)
 	GameConfig = config
 	remotes    = remotesTable
-	findGuis()
 	
-	-- Start real-time stat tracking and Shop UI wiring
-	setupStatsUI()
+	findGuis()
+	setupInteractions()
+	setupStatHooks()
+	
+	if remotes.UpdateCarried then
+		remotes.UpdateCarried.OnClientEvent:Connect(HUDClient.updateCarried)
+	end
+	if remotes.UpdateBackpack then
+		remotes.UpdateBackpack.OnClientEvent:Connect(HUDClient.updateBackpack)
+	end
+	if remotes.NotifyPlayer then
+		remotes.NotifyPlayer.OnClientEvent:Connect(HUDClient.showNotification)
+	end
+	
+	print("✅ [HUDClient] Initialized (Robust Mode)")
 end
 
 return HUDClient
