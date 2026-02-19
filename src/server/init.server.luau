@@ -7,6 +7,9 @@
 --         Sibling  .luau  files become child ModuleScripts of this script.
 --------------------------------------------------------------------------------
 
+-- In the main Server script (usually near the top)
+local VIPManager = require(game.ServerScriptService.Server.VIPManager)
+
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -93,7 +96,7 @@ BaseManager.connectSlotPrompts()
 CollectionManager.spawnAllPickups()
 
 -- ── Player lifecycle ───────────────────────────────────────────────────────────
-local AUTO_SAVE_INTERVAL = 120
+local AUTO_SAVE_INTERVAL = 60
 
 Players.PlayerAdded:Connect(function(player)
 	-- 1. Load persisted data & assign a base (pcall-protected so initPlayer always runs)

@@ -1,101 +1,145 @@
---------------------------------------------------------------------------------
---  VIPManager  (Server)
---  - Collects every BasePart inside workspace.VIPWalls.
---  - Applies a +15 % WalkSpeed boost while a VIP player touches a safe zone
---    (within VIP_ZONE_RADIUS studs of any VIPWall).
---  - CanCollide toggling is handled entirely on the client (VIPClient).
---------------------------------------------------------------------------------
+local Players = game:GetService("Players")
+local PhysicsService = game:GetService("PhysicsService")
+local MarketplaceService = game:GetService("MarketplaceService")
 
-local Players    = game:GetService("Players")
-local RunService = game:GetService("RunService")
+local BaseManager = require(game.ServerScriptService.Server.BaseManager)
 
-local GameConfig -- set in .init()
-
+local GameConfig -- injected in init
 local VIPManager = {}
 
-local vipWalls:   { BasePart }           = {}
-local inSafeZone: { [Player]: boolean }  = {}
+local VIP_GAMEPASS_ID = 1721528571 -- ⚠️ REPLACE THIS
+local GROUP_WALLS = "VIP_Walls"
+local GROUP_PLAYERS = "VIP_Players"
 
--- ── Helpers ────────────────────────────────────────────────────────────────────
+-- ── 1. Setup Physics Groups ────────────────────────────────────────────────────
+local function setupPhysics()
+	-- Create the groups if they don't exist
+	pcall(function() PhysicsService:RegisterCollisionGroup(GROUP_WALLS) end)
+	pcall(function() PhysicsService:RegisterCollisionGroup(GROUP_PLAYERS) end)
 
-function VIPManager.isVIP(player: Player): boolean
-	if player.MembershipType == Enum.MembershipType.Premium then
-		return true
+	-- The Magic Rule: VIP Players DO NOT collide with VIP Walls
+	PhysicsService:CollisionGroupSetCollidable(GROUP_WALLS, GROUP_PLAYERS, false)
+	
+	-- Ensure normal players (Default) DO collide with walls
+	PhysicsService:CollisionGroupSetCollidable(GROUP_WALLS, "Default", true)
+end
+
+-- ── 2. Assign Walls to the Group ───────────────────────────────────────────────
+local function setupWalls()
+	local folder = workspace:WaitForChild("VIPWalls", 10)
+	if not folder then return end
+	
+	for _, part in folder:GetDescendants() do
+		if part:IsA("BasePart") then
+			part.CollisionGroup = GROUP_WALLS
+			part.Color = Color3.fromRGB(255, 0, 0) -- Default Red (Closed)
+		end
 	end
-	if player:GetAttribute("VIP") then
-		return true
+end
+
+-- ── 3. Handle Players ──────────────────────────────────────────────────────────
+function VIPManager.checkVIP(player: Player)
+	local isVIP = false
+
+	if player.MembershipType == Enum.MembershipType.Premium then isVIP = true end
+	
+	if not isVIP then
+		local success, hasPass = pcall(function()
+			return MarketplaceService:UserOwnsGamePassAsync(player.UserId, VIP_GAMEPASS_ID)
+		end)
+		if success and hasPass then isVIP = true end
 	end
-	return false
+
+	player:SetAttribute("IsVIP", isVIP)
+	
+	-- Give them the "VIP_Players" physics group if they own it
+	if player.Character then
+		for _, part in player.Character:GetDescendants() do
+			if part:IsA("BasePart") then
+				part.CollisionGroup = isVIP and GROUP_PLAYERS or "Default"
+			end
+		end
+	end
+
+	-- 👑 CROWN LOGIC STARTS HERE ──
+	if isVIP and player.Character then
+		local head = player.Character:FindFirstChild("Head")
+		if head and not head:FindFirstChild("VIPCrown") then
+			local crownTemplate = game.ServerStorage:FindFirstChild("VIPCrown")
+			if crownTemplate then
+				local crown = crownTemplate:Clone()
+				crown.Name = "VIPCrown" -- So we don't add 100 crowns
+				crown.Adornee = head
+				crown.Parent = head
+			end
+		end
+	end
+	-- 👑 CROWN LOGIC ENDS HERE ────
 end
 
 -- ── Init ───────────────────────────────────────────────────────────────────────
 
 function VIPManager.init(config, remotes, shopMgr)
 	GameConfig = config
-	VIPManager._remotes = remotes
 	VIPManager._shopMgr = shopMgr
+	
+	setupPhysics()
+	setupWalls()
+	
+	Players.PlayerAdded:Connect(function(player)
+		player.CharacterAdded:Connect(function()
+			task.wait(0.5)
+			VIPManager.checkVIP(player)
+		end)
+		VIPManager.checkVIP(player)
+	end)
 
-	local folder = workspace:WaitForChild("VIPWalls", 30)
-	if not folder then
-		warn("[VIPManager] workspace.VIPWalls not found!")
-		return
-	end
-
-	for _, child in folder:GetDescendants() do
-		if child:IsA("BasePart") then
-			table.insert(vipWalls, child)
-		end
-	end
-
-	print("[VIPManager] Tracking " .. #vipWalls .. " VIP wall parts")
-
-	RunService.Heartbeat:Connect(function()
-		for _, player in Players:GetPlayers() do
-			if not VIPManager.isVIP(player) then continue end
-
-			local char = player.Character
-			if not char then continue end
-			local hrp = char:FindFirstChild("HumanoidRootPart")
-			if not hrp then continue end
-
-			local nearWall = false
-			for _, wall in vipWalls do
-				if (hrp.Position - wall.Position).Magnitude <= GameConfig.VIP_ZONE_RADIUS then
-					nearWall = true
-					break
-				end
-			end
-
-			if nearWall and not inSafeZone[player] then
-				inSafeZone[player] = true
-				VIPManager.applyBoost(player, true)
-			elseif not nearWall and inSafeZone[player] then
-				inSafeZone[player] = false
-				VIPManager.applyBoost(player, false)
-			end
+	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, wasPurchased)
+		if passId == VIP_GAMEPASS_ID and wasPurchased then
+			VIPManager.checkVIP(player)
 		end
 	end)
-end
 
-function VIPManager.applyBoost(player: Player, active: boolean)
-	local char = player.Character
-	if not char then return end
-	local humanoid = char:FindFirstChildWhichIsA("Humanoid")
-	if not humanoid then return end
+	-- ── ADD THE GIVER LOGIC (WITH COOLDOWN) ──
+	local folder = workspace:WaitForChild("VIPWalls", 10)
+	local giver = folder and folder:FindFirstChild("VIPGiver", true)
+	local recentClaims = {} -- Temporary list to track who already touched it
 
-	if active then
-		humanoid.WalkSpeed = humanoid.WalkSpeed * (1 + GameConfig.VIP_SPEED_BOOST)
-		player:SetAttribute("VIPBoosted", true)
-	else
-		if player:GetAttribute("VIPBoosted") then
-			humanoid.WalkSpeed = humanoid.WalkSpeed / (1 + GameConfig.VIP_SPEED_BOOST)
-			player:SetAttribute("VIPBoosted", nil)
-		end
+	if giver and giver:IsA("BasePart") then
+		giver.Touched:Connect(function(hit)
+			local char = hit.Parent
+			local player = Players:GetPlayerFromCharacter(char)
+			
+			-- Check VIP AND ensure they haven't claimed it in the last 60 seconds
+			if player and player:GetAttribute("IsVIP") == true and not recentClaims[player] then
+				recentClaims[player] = true
+				
+				-- ── THE FIX: Use BaseManager for Multiplier & UI ──
+				local BaseManager = require(game.ServerScriptService.Server.BaseManager)
+				if BaseManager then
+					BaseManager.addMoney(player, 500) -- This becomes $1,000 for VIPs!
+				end
+				
+				-- Give Tool (The Sigma Coil)
+				local tool = game.ServerStorage:FindFirstChild("SigmaCoil")
+				if tool and not player.Backpack:FindFirstChild(tool.Name) then
+					tool:Clone().Parent = player.Backpack
+				end
+
+				-- Wait 60 seconds before they can claim again
+				task.spawn(function()
+					task.wait(60)
+					recentClaims[player] = nil
+				end)
+			end
+		end)
 	end
 end
 
-function VIPManager.cleanup(player: Player)
-	inSafeZone[player] = nil
+-- ── Cleanup ────────────────────────────────────────────────────────────────────
+function VIPManager.cleanup(player)
+	-- The VIPManager doesn't store permanent server memory for players,
+	-- so we just need this empty function to stop the Main Server script from crashing!
 end
 
 return VIPManager

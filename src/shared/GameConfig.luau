@@ -31,9 +31,11 @@ end
 --  Background Music  (asset IDs played in shuffled order on the client)
 --------------------------------------------------------------------------------
 GameConfig.MUSIC_IDS = {
-	"rbxassetid://139364009240468",  -- Track 1
-	"rbxassetid://138785317816662",  -- Track 2
-	"rbxassetid://136476257648644",  -- Track 3
+	"rbxassetid://140461535677127",  -- Track 1
+	"rbxassetid://137061245474343",  -- Track 2
+	"rbxassetid://134155913202459",  -- Track 3
+	"rbxassetid://133054925243074",  -- Track 4
+	"rbxassetid://126889157130640",  -- Track 5
 }
 
 GameConfig.MUSIC_DEFAULT_VOLUME = 0.5   -- 0‑1, starting volume
@@ -42,14 +44,14 @@ GameConfig.MUSIC_DEFAULT_VOLUME = 0.5   -- 0‑1, starting volume
 --  Sell values per rarity
 --------------------------------------------------------------------------------
 GameConfig.SELL_VALUES = {
-	Common    = 10,
-	Uncommon  = 15,
-	Rare      = 25,
-	Epic      = 75,
-	Legendary = 200,
-	Mythical  = 500,
-	Secret    = 1500,
-	Divine    = 5000,
+	Common    = 100,
+	Uncommon  = 150,
+	Rare      = 250,
+	Epic      = 750,
+	Legendary = 2000,
+	Mythical  = 5000,
+	Secret    = 15000,
+	Divine    = 50000,
 }
 
 --------------------------------------------------------------------------------
@@ -59,12 +61,12 @@ GameConfig.BRAINROT_FOLDER = "Brainrots"   -- ReplicatedStorage.Brainrots
 
 GameConfig.SPAWN_COUNTS = {
 	Common    = 10,
-	Uncommon  = 8,
-	Rare      = 6,
-	Epic      = 5,
-	Legendary = 4,
-	Mythical  = 3,
-	Secret    = 2,
+	Uncommon  = 9,
+	Rare      = 8,
+	Epic      = 7,
+	Legendary = 6,
+	Mythical  = 5,
+	Secret    = 4,
 	-- Divine has NO dedicated floor — it spawns on the Secret floor on a timer
 }
 
@@ -85,8 +87,8 @@ GameConfig.SLOTS_PER_FLOOR = 10
 
 -- In-game money cost to unlock each floor (floor 1 is always free)
 GameConfig.FLOOR_COSTS = {
-	[2] = 500,
-	[3] = 2000,
+	[2] = 5000,
+	[3] = 50000,
 }
 
 --------------------------------------------------------------------------------
@@ -125,12 +127,14 @@ GameConfig.REMOTES = {
 	GlobalAlert    = "GlobalAlert",
 	UpdateBackpack = "UpdateBackpack",
 	UpdateCarried  = "UpdateCarried",
+	DropItem       = "DropItem",
 	FillAll        = "FillAll",
 	SellAll        = "SellAll",
 	BuySpeed       = "BuySpeed",
 	BuyCarry       = "BuyCarry",
 	NotifyPlayer   = "NotifyPlayer",
-
+    ShowMoneyPop   = "ShowMoneyPop", -- 👈 ADD THIS LINE
+    
 	BatSwingRemote = "BatSwingRemote",
     BatHitConfirm  = "BatHitConfirm",
     BatHitBindable = "BatHitBindable",

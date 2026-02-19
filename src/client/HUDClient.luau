@@ -211,6 +211,27 @@ end
 -- ═══════════════════════════════════════════════════════════════════════════════
 
 local function setupInteractions()
+
+	-- ── 1. WIRE THE DROP BUTTON (Do this ONCE) ──
+	local dropGui = playerGui:WaitForChild("DropGui", 10)
+	if dropGui then
+		local frame = dropGui:FindFirstChild("Frame")
+		local dropBtn = frame and frame:FindFirstChild("ImageButton")
+		
+		if dropBtn then
+			dropBtn.Activated:Connect(function()
+				print("🖱️ [HUDClient] Drop button clicked!") -- ADD THIS
+				if remotes.DropItem then
+					print("📡 [HUDClient] Firing DropItem Remote...") -- ADD THIS
+					remotes.DropItem:FireServer()
+				else
+					warn("❌ [HUDClient] DropItem Remote NOT FOUND!") -- ADD THIS
+				end
+			end)
+			print("✅ [HUDClient] Drop button connected.")
+		end
+	end
+	-- ── 2. PROXIMITY PROMPTS ──
 	ProximityPromptService.PromptTriggered:Connect(function(prompt, tp)
 		if tp ~= player then return end
 		
@@ -330,7 +351,32 @@ function HUDClient.init(config, remotesTable)
 	setupStatHooks()
 	
 	if remotes.UpdateCarried then
-		remotes.UpdateCarried.OnClientEvent:Connect(HUDClient.updateCarried)
+		remotes.UpdateCarried.OnClientEvent:Connect(function(carriedList, maxCarry)
+			-- 1. Standard counter updates
+			local count = #carriedList
+			currentMaxCarry = maxCarry
+			updateCarryDisplays(maxCarry) 
+
+			-- 2. THE DROP BUTTON LOGIC (Paste here!)
+			local dropGui = playerGui:FindFirstChild("DropGui")
+			if dropGui then
+				local isCarrying = count > 0
+				
+				if isCarrying and not dropGui.Enabled then
+					-- Start the frame small so it "pops" in
+					dropGui.Frame.Size = UDim2.new(0, 0, 0, 0) 
+					dropGui.Enabled = true
+					
+					-- Pop animation: Change {0, 100, 0, 100} to your actual button size!
+					dropGui.Frame:TweenSize(UDim2.new(0, 100, 0, 100), "Out", "Back", 0.3, true)
+					
+				elseif not isCarrying then
+					dropGui.Enabled = false
+				end
+			end
+			
+			print("🎒 Inventory Updated: " .. count .. "/" .. maxCarry)
+		end)
 	end
 	if remotes.UpdateBackpack then
 		remotes.UpdateBackpack.OnClientEvent:Connect(HUDClient.updateBackpack)

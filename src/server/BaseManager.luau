@@ -2,7 +2,7 @@
 --  BaseManager
 --  - Assigns bases and handles placing/picking up items.
 --  - Integrates BrainrotData for value calculations.
---  - Displays StatsGui and accumulates passive income visually on the Collect part.
+--  - Displays StatsGui and accumulates passive income.
 --------------------------------------------------------------------------------
 
 local DataStoreService  = game:GetService("DataStoreService")
@@ -22,7 +22,7 @@ local BaseManager = {}
 -- ── State ──────────────────────────────────────────────────────────────────────
 local assignments:    { [Player]: number }   = {}  
 local occupiedBases: { [number]: Player? }  = {}  
-local playerData:    { [Player]: any }      = {}  
+local playerData:     { [Player]: any }      = {}  
 
 -- ── Workspace helpers ──────────────────────────────────────────────────────────
 
@@ -81,7 +81,8 @@ local function calculateUpgradeCost(rate: number, currentLevel: number): number
 end
 
 local function calculateIncome(rate: number, currentLevel: number): number
-	local baseIncome = math.max(1, (rate or 0) * 0.1)
+	-- Removed the * 0.1 nerf so the Tycoon gives the exact rate from BrainrotData!
+	local baseIncome = math.max(1, (rate or 0)) 
 	return math.floor(baseIncome * (currentLevel or 1))
 end
 
@@ -135,7 +136,6 @@ local function cloneBrainrotToSlot(name: string, level: number, slotBase: BasePa
 		end
 	end
 
-	-- Replace it with this bulletproof version:
 	local timerGui = clone:FindFirstChild("TimerGui", true)
 	if timerGui then 
 		timerGui.Enabled = false 
@@ -151,7 +151,7 @@ function BaseManager.loadData(player: Player)
 	local key = "PlayerData_" .. player.UserId
 
 	if not dataStore then
-		warn("[BaseManager] dataStore is nil — using default data for " .. player.Name .. ". Enable API Services in Game Settings!")
+		warn("[BaseManager] dataStore is nil — using default data for " .. player.Name)
 		playerData[player] = deepCopy(DefaultData)
 		return playerData[player]
 	end
@@ -161,13 +161,9 @@ function BaseManager.loadData(player: Player)
 	if success and data then
 		playerData[player] = data
 	else
-		if not success then
-			warn("[BaseManager] GetAsync failed for " .. player.Name .. ": " .. tostring(data))
-		end
 		playerData[player] = deepCopy(DefaultData)
 	end
 
-	-- FORCE APPLY SPEED IMMEDIATELY AFTER LOAD
 	task.defer(function()
 		local ShopManager = require(game.ServerScriptService.Server.ShopManager)
 		ShopManager.applySpeed(player)
@@ -179,17 +175,13 @@ end
 function BaseManager.saveData(player: Player)
 	local pd = playerData[player]
 	if not pd then return end
-	if not dataStore then
-		warn("[BaseManager] dataStore is nil — save skipped for " .. player.Name .. ". Enable API Services in Game Settings!")
-		return
-	end
+	if not dataStore then return end
 
 	local currentBp = collectionMgr.getBackpack(player)
 	if currentBp then pd.Brainrots.BrainrotTools = table.clone(currentBp) end
 
 	local key = "PlayerData_" .. player.UserId
 	local ok, err = pcall(function() dataStore:SetAsync(key, pd) end)
-	if not ok then warn("[BaseManager] Save failed: " .. tostring(err)) end
 end
 
 function BaseManager.getData(player: Player)
@@ -205,19 +197,40 @@ function BaseManager.setupLeaderstats(player: Player)
 	ls.Name   = "leaderstats"
 	ls.Parent = player
 
-	local money    = Instance.new("IntValue")
-	money.Name     = "Money"
-	money.Value    = pd.leaderstats.Money or 0
-	money.Parent   = ls
+	local money     = Instance.new("IntValue")
+	money.Name      = "Money"
+	money.Value     = pd.leaderstats.Money or 0
+	money.Parent    = ls
 end
 
 function BaseManager.addMoney(player: Player, amount: number)
 	local pd = playerData[player]
 	if not pd or not amount then return end 
-	
-	pd.leaderstats.Money += amount
+
+	-- 1. Calculate the Multiplier FIRST (So we have the number ready)
+	local multiplier = (player:GetAttribute("IsVIP") == true) and 2 or 1
+	local finalAmount = math.floor(amount * multiplier)
+
+	-- 2. Update the Data and Leaderboard
+	pd.leaderstats.Money += finalAmount
 	local m = player:FindFirstChild("leaderstats") and player.leaderstats:FindFirstChild("Money")
 	if m then m.Value = pd.leaderstats.Money end
+	
+	-- 3. Debug Print (Helps you see if it's working in the Output)
+	if multiplier > 1 then
+		print("💰 [VIP] 2x Multiplier! Total added: $" .. finalAmount)
+	end
+
+	-- 4. Tell the Client to show the Floating Text
+	-- We use the remotes table your system created
+	-- Inside BaseManager.addMoney
+	local remotes = BaseManager._remotes
+	if remotes and remotes.ShowMoneyPop then
+		print("📡 Sending ShowMoneyPop signal to: " .. player.Name) -- ADD THIS
+		remotes.ShowMoneyPop:FireClient(player, finalAmount)
+	else
+		print("❌ ERROR: ShowMoneyPop remote not found in _remotes table!")
+	end
 end
 
 function BaseManager.spendMoney(player: Player, amount: number): boolean
@@ -268,7 +281,6 @@ function BaseManager.applyFloorState(baseModel: Model, unlockedFloors: number)
 		local floorNum = tonumber(floorObj.Name:match("%d+"))
 		if not floorNum or floorNum <= 1 then continue end
 
-		-- FIX: Protect against nil floors
 		local locked = floorNum > (unlockedFloors or 1)
 		local function toggle(part: BasePart)
 			part.Transparency = if locked then 1 else 0
@@ -294,7 +306,6 @@ function BaseManager.rebuildBase(player: Player)
 
 	local slots = getSlotParts(baseModel)
 	for slotKey, info in pairs(pd.Brainrots.BrainrotsSlots or {}) do
-		-- FIX: Protect against nil levels
 		if (info.Level or 0) > 0 and (info.Brainrot or "") ~= "" and slots[slotKey] then
 			cloneBrainrotToSlot(info.Brainrot, info.Level, slots[slotKey].Base)
 		end
@@ -305,6 +316,9 @@ function BaseManager.rebuildBase(player: Player)
 			collectionMgr.addToBackpack(player, item.Name, item.Rarity, item.Level)
 		end
 	end
+
+	-- ⚠️ This calls the function at the bottom to enable the ATM
+	BaseManager.setupCashRegister(player, baseModel)
 
 	BaseManager.updateAllPrompts(baseModel, player)
 end
@@ -332,8 +346,6 @@ function BaseManager.updateAllPrompts(baseModel: Model, player: Player)
 	local slots = getSlotParts(baseModel)
 	for slotKey, slotInfo in pairs(slots) do
 		local slotData = pd.Brainrots.BrainrotsSlots[slotKey]
-		
-		-- FIX: Protect against nil levels crashing the server
 		local isOccupied = slotData and (slotData.Level or 0) > 0 and (slotData.Brainrot or "") ~= ""
 
 		-- Place/Pickup
@@ -359,49 +371,46 @@ function BaseManager.updateAllPrompts(baseModel: Model, player: Player)
 			end
 		end
 
-		-- 4. UPGRADE 
+		-- UPGRADE 
 		if slotInfo.Upgrade then
 			local upgP = getOrCreatePrompt(slotInfo.Upgrade, "UpgradePrompt", "Upgrade Level")
 			
-			upgP.Triggered:Connect(function(player)
-				if assignments[player] ~= i then return end
+			-- We disconnect old events to prevent "Double Upgrading"
+			upgP:SetAttribute("BaseOwner", player.UserId) 
+
+			upgP.Triggered:Connect(function(triggerPlayer)
+				-- Check if the person clicking is actually the base owner
+				if triggerPlayer ~= player then 
+					BaseManager._remotes.NotifyPlayer:FireClient(triggerPlayer, "This isn't your base!")
+					return 
+				end
+
 				local pd = playerData[player]
 				local slotData = pd.Brainrots.BrainrotsSlots[slotKey]
 
+				if not slotData or (slotData.Level or 0) == 0 then return end
+
 				local rate = BrainrotData.GetRate(slotData.Brainrot, "None")
 				if not rate then return end
-
-				local cost = calculateUpgradeCost(rate, slotData.Level or 1)
 				
-				if not cost or type(cost) ~= "number" then return end
+				local cost = calculateUpgradeCost(rate, slotData.Level or 1)
 				
 				if BaseManager.spendMoney(player, cost) then
 					slotData.Level = (slotData.Level or 1) + 1
 					
-					-- ── FIX: RECURSIVE SEARCH FOR OVERHEAD UI ──
+					-- Update the 3D model text
 					local placed = slotInfo.Base:FindFirstChild("Placed_" .. slotData.Brainrot)
 					if placed then
-						-- The 'true' argument makes it search every layer inside the model!
 						local statsGui = placed:FindFirstChild("StatsGui", true)
-						
 						if statsGui and statsGui:FindFirstChild("Frame") then
 							local frame = statsGui.Frame
 							local newIncome = calculateIncome(rate, slotData.Level)
-							
-							-- Update the TextLabels
-							if frame:FindFirstChild("Level") then 
-								frame.Level.Text = "Lv." .. slotData.Level 
-							end
-							if frame:FindFirstChild("Rate") then 
-								frame.Rate.Text = "$" .. newIncome .. "/s" 
-							end
-							print("✅ [BaseManager] Overhead UI updated to " .. newIncome .. "/s")
-						else
-							warn("⚠️ [BaseManager] StatsGui not found in " .. placed.Name)
+							if frame:FindFirstChild("Level") then frame.Level.Text = "Lv." .. slotData.Level end
+							if frame:FindFirstChild("Rate") then frame.Rate.Text = "$" .. newIncome .. "/s" end
 						end
 					end
-					-- ───────────────────────────────────────────
-
+					
+					-- Refresh prompts and notify
 					BaseManager.updateAllPrompts(baseModel, player)
 					BaseManager._remotes.NotifyPlayer:FireClient(player, "Upgraded to Level " .. slotData.Level .. "!")
 				else
@@ -411,39 +420,33 @@ function BaseManager.updateAllPrompts(baseModel: Model, player: Player)
 		end
 	end
 
-	-- ── FLOOR UNLOCK SECTION ──
+	-- FLOOR UNLOCK SECTION
 	local unlockPart = baseModel:FindFirstChild("FloorUnlock")
 	if unlockPart then
 		local targetPart = if unlockPart:IsA("BasePart") then unlockPart else unlockPart:FindFirstChild("Sign") or unlockPart:FindFirstChildWhichIsA("BasePart", true)
-		
-		if not targetPart then return end
-
-		local currentFloors = pd.OtherData.FloorsUnlocked or 1
-		local nextFloor = currentFloors + 1
-		local cost = GameConfig.FLOOR_COSTS[nextFloor]
-		
-		local prompt = getOrCreatePrompt(targetPart, "FloorPrompt", "Unlock Next Floor")
-		if cost then
-			prompt.Enabled = true
-			prompt.ObjectText = "Floor " .. nextFloor .. " ($" .. cost .. ")"
-		else
-			prompt.Enabled = false 
-			prompt.ObjectText = "Fully Upgraded"
-		end
-		
-		if not unlockPart:GetAttribute("Connected") then
-			unlockPart:SetAttribute("Connected", true)
-			prompt.Triggered:Connect(function(p)
-				if p == player then
-					local SSS = game:GetService("ServerScriptService")
-					local ServerFolder = SSS:WaitForChild("Server", 5)
-					
-					if ServerFolder then
-						local UpgradeHandler = require(ServerFolder:WaitForChild("UpgradeHandler"))
+		if targetPart then
+			local currentFloors = pd.OtherData.FloorsUnlocked or 1
+			local nextFloor = currentFloors + 1
+			local cost = GameConfig.FLOOR_COSTS[nextFloor]
+			local prompt = getOrCreatePrompt(targetPart, "FloorPrompt", "Unlock Next Floor")
+			
+			if cost then
+				prompt.Enabled = true
+				prompt.ObjectText = "Floor " .. nextFloor .. " ($" .. cost .. ")"
+			else
+				prompt.Enabled = false 
+				prompt.ObjectText = "Fully Upgraded"
+			end
+			
+			if not unlockPart:GetAttribute("Connected") then
+				unlockPart:SetAttribute("Connected", true)
+				prompt.Triggered:Connect(function(p)
+					if p == player then
+						local UpgradeHandler = require(game.ServerScriptService.Server:WaitForChild("UpgradeHandler"))
 						UpgradeHandler.buyNextFloor(player)
 					end
-				end
-			end)
+				end)
+			end
 		end
 	end
 end
@@ -456,70 +459,42 @@ function BaseManager.connectSlotPrompts()
 	for i = 1, GameConfig.MAX_PLAYERS do
 		local baseModel = bases:FindFirstChild("Base" .. i)
 		if not baseModel then continue end
-
 		local slots = getSlotParts(baseModel)
+
 		for slotKey, slotInfo in pairs(slots) do
-			
-			-- 1. PLACE
 			local placeP = getOrCreatePrompt(slotInfo.Base, "PlacePrompt", "Place Brainrot")
 			placeP.Triggered:Connect(function(player)
 				if assignments[player] ~= i then return end
 				local pd = playerData[player]
 				
 				local floor = slotFloor(slotInfo.Num)
-				-- FIX: Safely check floors unlocked
 				if floor > (pd.OtherData.FloorsUnlocked or 1) then
 					BaseManager._remotes.NotifyPlayer:FireClient(player, "Unlock Floor " .. floor .. " first!")
 					return
 				end
 
 				local item = collectionMgr.removeHighestRarity(player)
+				if not item or not item.Name then return end
 
-				if not item or item.Name == "" or item.Name == nil then
-					BaseManager._remotes.NotifyPlayer:FireClient(player, "Error: Item has no name!")
-					return
-				end
-
-				local rateCheck = BrainrotData.GetRate(item.Name, "None")
-				if not rateCheck then
-					warn("⚠️ [CRITICAL] Item '" .. tostring(item.Name) .. "' missing from BrainrotData.lua!")
-					collectionMgr.addToBackpack(player, item.Name, item.Rarity)
-					BaseManager._remotes.NotifyPlayer:FireClient(player, "Error: Data missing. Item returned.")
-					return
-				end
-
-				-- ... inside your PLACE trigger ...
-				local isReal = BrainrotData.GetCollectibleRarity(item.Name)
-				if not isReal then
-					collectionMgr.addToBackpack(player, item.Name, item.Rarity, item.Level)
-					BaseManager._remotes.NotifyPlayer:FireClient(player, "Error: Invalid Item Rarity.")
-					return
-				end
-
-				-- ── FIX: Read the saved level from the item ──
 				local itemLevel = item.Level or 1
-
 				clearSlotVisual(slotInfo.Base)
 				cloneBrainrotToSlot(item.Name, itemLevel, slotInfo.Base)
 				
 				pd.Brainrots.BrainrotsSlots[slotKey] = { 
 					Brainrot = item.Name, 
-					Level = itemLevel, -- It now remembers!
+					Level = itemLevel, 
 					Money = 0 
 				}
 				BaseManager.updateAllPrompts(baseModel, player)
 			end)
 
-			-- 2. PICKUP
 			local pickupP = getOrCreatePrompt(slotInfo.Base, "PickupPrompt", "Pick Up")
 			pickupP.Triggered:Connect(function(player)
 				if assignments[player] ~= i then return end
 				local pd = playerData[player]
 				local slotData = pd.Brainrots.BrainrotsSlots[slotKey]
-				
 				local rarity = BrainrotData.GetCollectibleRarity(slotData.Brainrot)
 
-				-- ── FIX: Pass the slotData.Level to the backpack ──
 				if collectionMgr.addToBackpack(player, slotData.Brainrot, rarity or "Common", slotData.Level) then
 					pd.Brainrots.BrainrotsSlots[slotKey] = { Brainrot = "", Level = 0, Money = 0 }
 					clearSlotVisual(slotInfo.Base)
@@ -529,7 +504,6 @@ function BaseManager.connectSlotPrompts()
 				end
 			end)
 
-			-- 3. COLLECT
 			if slotInfo.Collect then
 				local colP = getOrCreatePrompt(slotInfo.Collect, "CollectPrompt", "Collect Money")
 				colP.Triggered:Connect(function(player)
@@ -543,47 +517,6 @@ function BaseManager.connectSlotPrompts()
 						slotData.Money = 0
 						BaseManager.updateAllPrompts(baseModel, player)
 						BaseManager._remotes.NotifyPlayer:FireClient(player, "Collected $" .. amt .. "!")
-					end
-				end)
-			end
-
-			-- 4. UPGRADE 
-			if slotInfo.Upgrade then
-				local upgP = getOrCreatePrompt(slotInfo.Upgrade, "UpgradePrompt", "Upgrade Level")
-				
-				upgP.Triggered:Connect(function(player)
-					if assignments[player] ~= i then return end
-					local pd = playerData[player]
-					local slotData = pd.Brainrots.BrainrotsSlots[slotKey]
-
-					local rate = BrainrotData.GetRate(slotData.Brainrot, "None")
-					if not rate then return end
-
-					local cost = calculateUpgradeCost(rate, slotData.Level or 1)
-					
-					if not cost or type(cost) ~= "number" then return end
-					
-					if BaseManager.spendMoney(player, cost) then
-						slotData.Level = (slotData.Level or 1) + 1
-						
-						local placed = slotInfo.Base:FindFirstChild("Placed_" .. slotData.Brainrot)
-						local innerModel = placed and (placed:FindFirstChildWhichIsA("Model") or placed)
-						if innerModel then
-							local extents = innerModel:FindFirstChild("ModelExtents")
-							if extents and extents:FindFirstChild("StatsGui") then
-								local frame = extents.StatsGui:FindFirstChild("Frame")
-								local newIncome = calculateIncome(rate, slotData.Level)
-								if frame then
-									if frame:FindFirstChild("Level") then frame.Level.Text = "Lv." .. slotData.Level end
-									if frame:FindFirstChild("Rate") then frame.Rate.Text = "$" .. newIncome .. "/s" end
-								end
-							end
-						end
-
-						BaseManager.updateAllPrompts(baseModel, player)
-						BaseManager._remotes.NotifyPlayer:FireClient(player, "Upgraded to Level " .. slotData.Level .. "!")
-					else
-						BaseManager._remotes.NotifyPlayer:FireClient(player, "Need $" .. cost .. " to upgrade.")
 					end
 				end)
 			end
@@ -605,10 +538,11 @@ local function startIncomeLoop()
 				local needsPromptUpdate = false
 
 				for slotKey, slotData in pairs(pd.Brainrots.BrainrotsSlots or {}) do
-					-- FIX: Protect against nil levels in the income loop
 					if (slotData.Level or 0) > 0 and (slotData.Brainrot or "") ~= "" then
 						local rate = BrainrotData.GetRate(slotData.Brainrot, "None") or 0
 						local incomePerSec = calculateIncome(rate, slotData.Level)
+						
+						-- RAW INCOME ONLY (Multiplier is handled at collection)
 						slotData.Money = (slotData.Money or 0) + (incomePerSec * 3)
 						needsPromptUpdate = true
 					end
@@ -627,21 +561,13 @@ function BaseManager.unlockNextFloor(player: Player)
 	local baseNum = assignments[player]
 	if not pd or not baseNum then return 1 end
 
-	-- Safely increment
 	local current = pd.OtherData.FloorsUnlocked or 1
 	pd.OtherData.FloorsUnlocked = current + 1
-	
 	local baseModel = getBaseModel(baseNum)
 	if baseModel then
 		BaseManager.applyFloorState(baseModel, pd.OtherData.FloorsUnlocked)
-		
-		-- RE-WIRE THE PROMPTS SO THE PRICE UPDATES
-		-- We use a small delay so the visual changes finish first
-		task.delay(0.1, function()
-			BaseManager.updateAllPrompts(baseModel, player)
-		end)
+		task.delay(0.1, function() BaseManager.updateAllPrompts(baseModel, player) end)
 	end
-	
 	return pd.OtherData.FloorsUnlocked
 end
 
@@ -659,5 +585,89 @@ function BaseManager.init(config, remotes, collectionManager)
 end
 
 function BaseManager.getAssignment(player) return assignments[player] end
+
+-- ── COLLECT CASH HELPER (FIXED) ──
+function BaseManager.setupCashRegister(player, baseModel)
+	local register = baseModel:FindFirstChild("CashRegister")
+	if not register then return end 
+
+	local prompt = register:FindFirstChild("CollectPrompt")
+	if not prompt then return end
+
+	prompt.Enabled = true
+
+	prompt.Triggered:Connect(function(triggerPlayer)
+		if triggerPlayer ~= player then return end
+
+		local pd = playerData[player]
+		if not pd then return end
+		
+		local totalEarnings = 0
+		for _, slotData in pairs(pd.Brainrots.BrainrotsSlots or {}) do
+			if slotData.Money and slotData.Money > 0 then
+				totalEarnings = totalEarnings + slotData.Money
+				slotData.Money = 0
+			end
+		end
+
+		if totalEarnings > 0 then
+			-- This now triggers the doubled payout automatically!
+			BaseManager.addMoney(player, totalEarnings)
+			
+			local sound = Instance.new("Sound")
+			sound.SoundId = "rbxassetid://134810204798705" 
+			sound.Parent = register
+			sound:Play()
+			game:GetService("Debris"):AddItem(sound, 2)
+			
+			BaseManager.updateAllPrompts(baseModel, player)
+			BaseManager._remotes.NotifyPlayer:FireClient(player, "Collected $" .. math.floor(totalEarnings))
+		else
+			BaseManager._remotes.NotifyPlayer:FireClient(player, "No money to collect!")
+		end
+	end)
+end
+
+-- ── UNIVERSAL ATM FUNCTION ──
+function BaseManager.CollectGlobal(player, sourcePart)
+	local pd = playerData[player]
+	if not pd then return end
+	
+	local totalEarnings = 0
+	
+	-- 1. Sum up the money
+	for _, slotData in pairs(pd.Brainrots.BrainrotsSlots or {}) do
+		if slotData.Money and slotData.Money > 0 then
+			totalEarnings = totalEarnings + slotData.Money
+			slotData.Money = 0
+		end
+	end
+
+	-- 2. Payout
+	if totalEarnings > 0 then
+		BaseManager.addMoney(player, math.floor(totalEarnings))
+		
+		-- Visuals (Sound plays from the ATM you clicked)
+		if sourcePart then
+			local sound = Instance.new("Sound")
+			sound.SoundId = "rbxassetid://134810204798705" 
+			sound.Parent = sourcePart
+			sound:Play()
+			game:GetService("Debris"):AddItem(sound, 2)
+		end
+		
+		-- Notify
+		BaseManager._remotes.NotifyPlayer:FireClient(player, "Collected $" .. math.floor(totalEarnings))
+		
+		-- Update the player's base signs (so they show $0)
+		local baseNum = assignments[player]
+		if baseNum then
+			local baseModel = getBaseModel(baseNum)
+			if baseModel then BaseManager.updateAllPrompts(baseModel, player) end
+		end
+	else
+		BaseManager._remotes.NotifyPlayer:FireClient(player, "No money to collect!")
+	end
+end
 
 return BaseManager

@@ -372,6 +372,12 @@ function CollectionManager.init(config, remotes, baseManager)
 			CollectionManager.sendCarriedUpdate(player)
 		end)
 	end
+
+	if remotes.DropItem then
+		remotes.DropItem.OnServerEvent:Connect(function(player)
+			CollectionManager.dropLastCarried(player)
+		end)
+	end
 end
 
 function CollectionManager.initPlayer(player: Player)
@@ -929,6 +935,140 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 
 		local n = CollectionManager._remotes.NotifyPlayer
 		if n then n:FireClient(player, "CARRYING DIVINE " .. templateName .. "! GET TO SAFETY! [" .. #carried .. "/" .. maxCarry .. "]") end
+	end)
+end
+
+function CollectionManager.dropLastCarried(player: Player)
+	print("📥 [Server] Received Drop request from: " .. player.Name) -- CHECKPOINT 1
+	
+	local carried = playerCarried[player]
+	if not carried or #carried == 0 then 
+		print("Empty hands, nothing to drop.")
+		return 
+	end
+
+	-- 1. Remove item
+	local itemData = table.remove(carried, #carried)
+	print("🗑️ [Server] Removing item from table: " .. itemData.Name) -- CHECKPOINT 2
+	
+	-- 2. Position
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then 
+		print("Character or RootPart missing!")
+		return 
+	end
+	
+	local spawnPos = (root.CFrame * CFrame.new(0, 0, -5)).Position
+
+	-- 3. Spawn
+	print("📦 [Server] Attempting to spawn: " .. itemData.Name) -- CHECKPOINT 3
+	CollectionManager.spawnDroppedItem(itemData.Rarity, itemData.Name, spawnPos)
+
+	-- 4. Visuals & Update
+	if #carried > 0 then
+		local nextItem = carried[#carried]
+		local templateObj = CollectionManager.getTemplate(nextItem.Rarity, nextItem.Name)
+		if templateObj then
+			attachCarriedVisual(player, templateObj, nextItem.Name, nextItem.Rarity)
+		end
+	else
+		removeCarriedVisual(player)
+	end
+
+	CollectionManager.sendCarriedUpdate(player)
+end
+
+-- Helper to find a specific template by name and rarity
+function CollectionManager.getTemplate(rarity: string, name: string): Instance?
+	local pool = templates[rarity]
+	if not pool then return nil end
+	for _, entry in ipairs(pool) do
+		if entry.Name == name then
+			return entry.Template
+		end
+	end
+	return nil
+end
+
+-- Function to spawn the item at a specific spot (not a random floor part)
+function CollectionManager.spawnDroppedItem(rarity: string, templateName: string, pos: Vector3)
+	local template = CollectionManager.getTemplate(rarity, templateName)
+	if not template then return end
+
+	local clone = template:Clone()
+	clone.Name = "Dropped_" .. rarity .. "_" .. templateName
+	
+	if clone:IsA("Model") then 
+		clone:PivotTo(CFrame.new(pos)) 
+	else 
+		clone.CFrame = CFrame.new(pos) 
+	end
+
+	local innerModel = clone:FindFirstChildWhichIsA("Model") or clone
+
+	-- ✅ FIX 1: GHOST PHYSICS
+	-- Changed CanCollide to false so you don't trip over the item
+	for _, p in clone:GetDescendants() do
+		if p:IsA("BasePart") then
+			p.Anchored = true
+			p.CanCollide = false 
+			p.CanTouch = true
+			p.CanQuery = true
+		end
+	end
+
+	local promptParent = clone:FindFirstChild("Root") or innerModel:FindFirstChild("Root") or (clone:IsA("BasePart") and clone)
+	
+	if promptParent then
+		-- ✅ FIX 2: THE "PICK UP" PROMPT
+		local prompt = Instance.new("ProximityPrompt")
+		prompt.ActionText = "Pick Up" -- Replaces the generic "Take"
+		prompt.ObjectText = templateName .. " (" .. rarity .. ")"
+		prompt.HoldDuration = 1
+		prompt.MaxActivationDistance = 10
+		prompt.RequiresLineOfSight = false
+		prompt.Parent = promptParent
+		
+		-- ✅ FIX 3: THE TICKING TIMER
+		local timerGui = promptParent:FindFirstChild("TimerGui")
+		local timeLabel = timerGui and timerGui:FindFirstChild("TimeLeft") and timerGui.TimeLeft:FindFirstChild("TimeLeft")
+		if timerGui then timerGui.Enabled = true end
+
+		local duration = 60
+		local startTime = os.time()
+
+		-- This thread makes the numbers actually count down on the screen
+		task.spawn(function()
+			while clone and clone.Parent do
+				local remaining = duration - (os.time() - startTime)
+				if remaining <= 0 then break end
+				
+				if timeLabel then
+					timeLabel.Text = tostring(remaining) .. "s"
+					-- Turn text red when time is running out
+					if remaining <= 10 then timeLabel.TextColor3 = Color3.new(1, 0, 0) end
+				end
+				task.wait(1)
+			end
+		end)
+
+		-- ✅ FIX 4: SMART PICKUP
+		prompt.Triggered:Connect(function(player)
+			if CollectionManager.addToCarried(player, templateName, rarity, template) then
+				clone:Destroy()
+			else
+				-- Let them know if they are still at max capacity
+				local n = CollectionManager._remotes.NotifyPlayer
+				if n then n:FireClient(player, "Hands full!") end
+			end
+		end)
+	end
+
+	clone.Parent = getOrCreateContainer()
+	
+	task.delay(60, function()
+		if clone and clone.Parent then clone:Destroy() end
 	end)
 end
 
