@@ -8,6 +8,8 @@ local TweenService           = game:GetService("TweenService")
 local ProximityPromptService = game:GetService("ProximityPromptService")
 
 local HUDClient = {}
+local giftSelector    = nil -- The sender's inventory picker
+local giftRequest     = nil -- The receiver's Accept/Decline popup
 
 local GameConfig
 local remotes
@@ -43,12 +45,20 @@ local function findGuis()
 	playerGui = player:WaitForChild("PlayerGui", 10)
 	if not playerGui then warn("[HUDClient] PlayerGui missing!") return end
 
-	-- Find the main containers
-	tabsGui = playerGui:WaitForChild("Tabs", 5)
-	notificationGui = playerGui:WaitForChild("CentreNotification", 5) or playerGui:FindFirstChild("Notification")
+	-- ── YOUR ACTUAL CONTAINERS ──
+	tabsGui         = playerGui:WaitForChild("Tabs", 5)
+	notificationGui = playerGui:WaitForChild("Notification", 5)
 	globalNotifGui  = playerGui:WaitForChild("GlobalNotifications", 5)
 	
-	if not tabsGui then warn("[HUDClient] 'Tabs' ScreenGui not found!") end
+	-- ── 🎁 GIFTING & TRADING UI ──
+	-- These are separate ScreenGuis in your Explorer
+	giftRequest  = playerGui:WaitForChild("GiftRequest", 5)
+	tradeRequest = playerGui:WaitForChild("TradeRequest", 5)
+    
+	-- ⚠️ This is the one we still need to create for the SENDER
+	giftSelector = playerGui:FindFirstChild("GiftSelector") 
+
+	if not giftRequest then warn("[HUDClient] 'GiftRequest' ScreenGui not found!") end
 end
 
 -- ═══════════════════════════════════════════════════════════════════════════════
@@ -187,7 +197,19 @@ end
 -- ═══════════════════════════════════════════════════════════════════════════════
 
 function HUDClient.updateBackpack(backpack)
-	localBackpack = backpack
+	localBackpack = backpack or {}
+	print("🎒 [HUDClient] Backpack Mirror Updated! Total items: " .. #localBackpack)
+	
+	-- 🔄 If the Gift Selector is open, update the buttons immediately
+	if giftSelector and giftSelector.Enabled then
+		local targetId = giftSelector:GetAttribute("TargetPlayerId")
+		if targetId then
+			local target = Players:GetPlayerByUserId(targetId)
+			if target then
+				HUDClient.renderGiftSelector(target)
+			end
+		end
+	end
 end
 
 function HUDClient.updateCarried(carried, maxCarry)
@@ -338,6 +360,45 @@ local function setupStatHooks()
 	end
 end
 
+function HUDClient.renderGiftSelector(targetPlayer)
+	-- 📡 NEW: Force a refresh from the server the moment the menu starts to build
+	if remotes.UpdateBackpack then
+		remotes.UpdateBackpack:FireServer() 
+	end
+
+	if not giftSelector then return end
+	
+	-- We look for the Frame inside the ScreenGui
+	local frame = giftSelector:FindFirstChild("Frame") or giftSelector:FindFirstChildWhichIsA("Frame")
+	local list = frame and frame:FindFirstChild("ItemList", true)
+	if not list then warn("[HUDClient] GiftSelector 'ItemList' (ScrollingFrame) missing!") return end
+
+	-- 1. Clear old buttons
+	for _, child in pairs(list:GetChildren()) do
+		if child:IsA("GuiButton") then child:Destroy() end
+	end
+
+	-- 2. Build the list from our local mirrored backpack
+	for index, item in pairs(localBackpack) do
+		local btn = Instance.new("TextButton")
+		btn.Name = "Item_" .. index
+		btn.Text = item.Name .. " (Lv." .. (item.Level or 1) .. ")"
+		btn.Size = UDim2.new(1, -10, 0, 40)
+		btn.BackgroundColor3 = RARITY_COLORS[item.Rarity] or Color3.new(0.2, 0.2, 0.2)
+		btn.TextColor3 = Color3.new(1, 1, 1)
+		btn.Font = Enum.Font.GothamBold
+		btn.Parent = list
+		
+		-- 📡 Click to Send
+		btn.MouseButton1Click:Connect(function()
+			if remotes.SendGift then
+				remotes.SendGift:FireServer(targetPlayer, index)
+			end
+			giftSelector.Enabled = false -- ❌ Close the menu
+		end)
+	end
+end
+
 -- ═══════════════════════════════════════════════════════════════════════════════
 --  INIT
 -- ═══════════════════════════════════════════════════════════════════════════════
@@ -349,43 +410,137 @@ function HUDClient.init(config, remotesTable)
 	findGuis()
 	setupInteractions()
 	setupStatHooks()
-	
+
+	-- ── 🚫 1. HIDE PROMPT ON SELF (Local Fix) ───────────────────────────────────
+	local function manageOwnPrompt(char)
+		local head = char:WaitForChild("Head", 10)
+		local prompt = head:WaitForChild("GiftPrompt", 5)
+		if prompt then
+			-- This disables the prompt locally so YOU don't see it on YOURSELF
+			prompt.Enabled = false 
+		end
+	end
+
+	player.CharacterAdded:Connect(manageOwnPrompt)
+	if player.Character then manageOwnPrompt(player.Character) end
+
+	-- ── 🎒 2. CARRIED & DROP BUTTON LOGIC ──────────────────────────────────────
 	if remotes.UpdateCarried then
 		remotes.UpdateCarried.OnClientEvent:Connect(function(carriedList, maxCarry)
-			-- 1. Standard counter updates
 			local count = #carriedList
 			currentMaxCarry = maxCarry
 			updateCarryDisplays(maxCarry) 
 
-			-- 2. THE DROP BUTTON LOGIC (Paste here!)
 			local dropGui = playerGui:FindFirstChild("DropGui")
 			if dropGui then
 				local isCarrying = count > 0
-				
 				if isCarrying and not dropGui.Enabled then
-					-- Start the frame small so it "pops" in
 					dropGui.Frame.Size = UDim2.new(0, 0, 0, 0) 
 					dropGui.Enabled = true
-					
-					-- Pop animation: Change {0, 100, 0, 100} to your actual button size!
 					dropGui.Frame:TweenSize(UDim2.new(0, 100, 0, 100), "Out", "Back", 0.3, true)
-					
 				elseif not isCarrying then
 					dropGui.Enabled = false
 				end
 			end
-			
-			print("🎒 Inventory Updated: " .. count .. "/" .. maxCarry)
 		end)
 	end
+
+	-- ── 📦 3. BACKPACK & NOTIFICATIONS ─────────────────────────────────────────
 	if remotes.UpdateBackpack then
 		remotes.UpdateBackpack.OnClientEvent:Connect(HUDClient.updateBackpack)
 	end
+	
 	if remotes.NotifyPlayer then
 		remotes.NotifyPlayer.OnClientEvent:Connect(HUDClient.showNotification)
 	end
+
+	-- ── 🎁 4. GIFTING SYSTEM LISTENERS ───────────────────────────────────────────
 	
-	print("✅ [HUDClient] Initialized (Robust Mode)")
+	-- SENDER: Open the item selection menu
+	if remotes.OpenGiftUI then
+		remotes.OpenGiftUI.OnClientEvent:Connect(function(targetPlayer)
+			HUDClient.renderGiftSelector(targetPlayer)
+			if giftSelector then giftSelector.Enabled = true end
+		end)
+	end
+
+	-- RECEIVER: Show the Initial Trade Request popup
+	if remotes.NotifyGiftIncoming then
+		remotes.NotifyGiftIncoming.OnClientEvent:Connect(function(senderName, itemName, senderId)
+			if giftRequest then
+				giftRequest:SetAttribute("SenderId", senderId) 
+				
+				local msg = giftRequest:FindFirstChild("Message", true)
+				if msg then 
+					msg.Text = senderName .. " wants to trade with you!" 
+				end
+				
+				-- Ensure BOTH buttons are always visible for the trade request
+				local acceptBtn = giftRequest:FindFirstChild("Accept", true)
+				local declineBtn = giftRequest:FindFirstChild("Decline", true)
+				local offerBtn = giftRequest:FindFirstChild("Offer", true)
+				
+				if acceptBtn then acceptBtn.Visible = true end
+				if declineBtn then declineBtn.Visible = true end
+				if offerBtn then offerBtn.Visible = false end -- We don't use "Offer" anymore!
+
+				giftRequest.Enabled = true
+			end
+		end)
+	end
+
+	-- WIRE RECEIVER BUTTONS
+	if giftRequest then
+		local frame = giftRequest:IsA("Frame") and giftRequest or giftRequest:FindFirstChildWhichIsA("Frame")
+		if frame then
+			local accept  = frame:FindFirstChild("Accept", true) and frame.Accept:FindFirstChildWhichIsA("GuiButton", true)
+			local decline = frame:FindFirstChild("Decline", true) and frame.Decline:FindFirstChildWhichIsA("GuiButton", true)
+			local offer   = frame:FindFirstChild("Offer", true) and frame.Offer:FindFirstChildWhichIsA("GuiButton", true)
+
+			-- ✅ 1. Accept (Keep the gift)
+			if accept then 
+				accept.Activated:Connect(function() 
+					remotes.HandleGiftResponse:FireServer(true)
+					giftRequest.Enabled = false 
+				end)
+			end
+			
+			-- ✅ 2. Decline (Reject everything)
+			if decline then 
+				decline.Activated:Connect(function() 
+					remotes.HandleGiftResponse:FireServer(false)
+					giftRequest.Enabled = false 
+				end) 
+			end
+
+			-- ✅ 3. Offer (Open YOUR inventory to counter-trade)
+			if offer then
+				offer.Activated:Connect(function()
+					giftRequest.Enabled = false -- Close the popup
+					
+					-- Use the ID we stored in the listener to find the sender
+					local senderId = giftRequest:GetAttribute("SenderId")
+					local target = Players:GetPlayerByUserId(senderId)
+					
+					if target then
+						HUDClient.renderGiftSelector(target)
+						giftSelector.Enabled = true
+						-- Mark this as a counter-offer for the UI logic
+						giftSelector:SetAttribute("IsTradeCounter", true)
+					end
+				end)
+			end
+		end
+	end
+
+	-- ── 🔄 5. REFRESH FIX ────────────────────────────────────────────────────────
+	if remotes.RefreshInventory then
+		remotes.RefreshInventory.OnClientEvent:Connect(function()
+			if remotes.UpdateCarried then remotes.UpdateCarried:FireServer() end
+		end)
+	end
+	
+	print("✅ [HUDClient] Initialized (Robust + Gifting Mode)")
 end
 
 return HUDClient

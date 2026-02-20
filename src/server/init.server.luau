@@ -39,6 +39,39 @@ end
 
 print("[HallwayTsunami] " .. #(remoteFolder:GetChildren()) .. " RemoteEvents mapped in ReplicatedStorage.Remotes")
 
+-- ── 🤝 TRUE TRADE TABLES & PROMPT ────────────────────────
+local pendingTradeRequests = {}
+local activeTrades = {}
+
+local function applyTradePrompt(player, char)
+	local head = char:WaitForChild("Head", 10)
+	if not head then return end
+
+	if head:FindFirstChild("GiftPrompt") then head.GiftPrompt:Destroy() end
+
+	local tradePrompt = Instance.new("ProximityPrompt")
+	tradePrompt.Name = "GiftPrompt" 
+	tradePrompt.ActionText = "Trade"
+	tradePrompt.ObjectText = player.DisplayName
+	tradePrompt.HoldDuration = 0.5
+	tradePrompt.MaxActivationDistance = 15
+	tradePrompt.RequiresLineOfSight = false -- 👈 THIS BRINGS IT BACK!
+	tradePrompt.Parent = head
+	
+	tradePrompt.Triggered:Connect(function(initiator)
+		if initiator == player then return end
+		
+		-- Store the request 
+		pendingTradeRequests[player.UserId] = initiator
+		
+		-- Ask the target if they want to trade
+		if remotes.NotifyGiftIncoming then
+			remotes.NotifyGiftIncoming:FireClient(player, initiator.Name, "Trade", initiator.UserId)
+			remotes.NotifyPlayer:FireClient(initiator, "Trade request sent to " .. player.Name)
+		end
+	end)
+end
+
 -- ── Overhead Name Tag Function ─────────────────────────────────────────────────
 local function createNameTag(player: Player, char: Model)
 	local head = char:WaitForChild("Head", 5)
@@ -121,6 +154,7 @@ Players.PlayerAdded:Connect(function(player)
 		BaseManager.rebuildBase(player)
 	end
 
+	
 	-- 5. Every (re)spawn → apply speed + hook death
 	player.CharacterAdded:Connect(function(char)
 		local hum = char:WaitForChild("Humanoid", 5)
@@ -128,15 +162,15 @@ Players.PlayerAdded:Connect(function(player)
 		
 		task.wait(0.1)
 		ShopManager.applySpeed(player)
-		
-		-- Re-give physical tools (Roblox destroys Backpack on respawn)
 		CollectionManager.rebuildPhysicalBackpack(player)
-
-		-- ── NEW: Apply the name tag ──
 		createNameTag(player, char)
-		-- ─────────────────────────────
+
+		-- ── 🎁 THE ONLY LINE YOU NEED HERE ──
+		applyTradePrompt(player, char) 
+		-- ───────────────────────────────────
 
 		hum.Died:Connect(function()
+            -- ... (rest of your death logic)
 			-- 1. Get the items
 			local carried = CollectionManager.getCarried(player)
 			
@@ -178,7 +212,93 @@ Players.PlayerRemoving:Connect(function(player)
 	BaseManager.releaseBase(player)
 	CollectionManager.clearBackpack(player)
 	VIPManager.cleanup(player)
+	
+	-- 🧹 Clean up any pending trades they were involved in
+	pendingTradeRequests[player.UserId] = nil 
+	activeTrades[player.UserId] = nil
 end)
+
+-- ── 🎁 STRICT TRADE HANDSHAKE LOGIC ───────────────────────────
+local pendingRequests = {} 
+
+
+-- ── 🤝 TRUE TRADE BRAIN ───────────────────────────
+
+-- ── 🤝 TRUE TRADE BRAIN ───────────────────────────
+
+-- 1. THE RESPONSE (Accepting the Trade Request)
+if remotes.HandleGiftResponse then
+	remotes.HandleGiftResponse.OnServerEvent:Connect(function(player, accepted)
+		local initiator = pendingTradeRequests[player.UserId]
+		pendingTradeRequests[player.UserId] = nil
+		if not initiator then return end
+		
+		if accepted then
+			-- Open the inventory picker for BOTH players!
+			remotes.OpenGiftUI:FireClient(initiator, player)
+			remotes.OpenGiftUI:FireClient(player, initiator)
+			
+			-- Create a Live Trade Session
+			local session = {
+				PlayerA = initiator, ItemA = nil, ReadyA = false,
+				PlayerB = player,    ItemB = nil, ReadyB = false
+			}
+			activeTrades[initiator.UserId] = session
+			activeTrades[player.UserId] = session
+		else
+			remotes.NotifyPlayer:FireClient(initiator, player.Name .. " declined the trade.")
+		end
+	end)
+end
+
+-- 2. LOCK IN & SWAP (Both players pick their items)
+if remotes.SendGift then
+	remotes.SendGift.OnServerEvent:Connect(function(player, targetPlayer, itemIndex)
+		local session = activeTrades[player.UserId]
+		if not session then return end
+		
+		local bp = CollectionManager.getBackpack(player)
+		if not bp or not bp[itemIndex] then return end
+		
+		-- Lock in the item
+		if session.PlayerA == player then
+			session.ItemA = itemIndex
+			session.ReadyA = true
+			remotes.NotifyPlayer:FireClient(session.PlayerB, player.Name .. " locked in an item!")
+		elseif session.PlayerB == player then
+			session.ItemB = itemIndex
+			session.ReadyB = true
+			remotes.NotifyPlayer:FireClient(session.PlayerA, player.Name .. " locked in an item!")
+		end
+		
+		remotes.NotifyPlayer:FireClient(player, "Locked in! Waiting for partner...")
+		
+		-- ARE BOTH READY? SWAP!
+		if session.ReadyA and session.ReadyB then
+			local pA = session.PlayerA
+			local pB = session.PlayerB
+			local bpA = CollectionManager.getBackpack(pA)
+			local bpB = CollectionManager.getBackpack(pB)
+			
+			local itemA = bpA[session.ItemA]
+			local itemB = bpB[session.ItemB]
+			
+			if itemA and itemB then
+				if CollectionManager.addToBackpack(pB, itemA.Name, itemA.Rarity, itemA.Level) and
+				   CollectionManager.addToBackpack(pA, itemB.Name, itemB.Rarity, itemB.Level) then
+					
+					CollectionManager.removeFromBackpack(pA, session.ItemA)
+					CollectionManager.removeFromBackpack(pB, session.ItemB)
+					
+					remotes.NotifyPlayer:FireClient(pA, "Trade Successful!")
+					remotes.NotifyPlayer:FireClient(pB, "Trade Successful!")
+				end
+			end
+			activeTrades[pA.UserId] = nil
+			activeTrades[pB.UserId] = nil
+		end
+	end)
+end
 
 -- ── Auto-save loop ─────────────────────────────────────────────────────────────
 task.spawn(function()

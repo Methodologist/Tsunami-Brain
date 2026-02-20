@@ -134,6 +134,15 @@ GameConfig.REMOTES = {
 	BuyCarry       = "BuyCarry",
 	NotifyPlayer   = "NotifyPlayer",
     ShowMoneyPop   = "ShowMoneyPop", -- 👈 ADD THIS LINE
+
+	OpenGiftUI     = "OpenGiftUI",   -- Opens the selector for the sender
+    SendGift       = "SendGift",     -- Tells server to move the item
+    TradeRequest   = "TradeRequest", -- Sends a "Player X wants to trade" popup
+    HandleTrade    = "HandleTrade",  -- When a player clicks Accept/Decline on a request
+    UpdateTrade    = "UpdateTrade",  -- Syncs the items shown in the trade window
+    ConfirmTrade   = "ConfirmTrade", -- The final "Lock In" button
+	NotifyGiftIncoming = "NotifyGiftIncoming",
+	HandleGiftResponse = "HandleGiftResponse",
     
 	BatSwingRemote = "BatSwingRemote",
     BatHitConfirm  = "BatHitConfirm",

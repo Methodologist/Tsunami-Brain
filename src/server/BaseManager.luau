@@ -43,13 +43,10 @@ local function getSlotParts(baseModel: Model)
 		
 		local slotKey = "Slot" .. num 
 
-		local basePart = child:FindFirstChild("Base")
-		if not basePart then continue end
-
 		slots[slotKey] = {
 			Num     = num,
 			Model   = child,
-			Base    = basePart,
+			Base    = child:FindFirstChild("Base"),
 			Collect = child:FindFirstChild("Collect"),
 			Upgrade = child:FindFirstChild("Upgrade"),
 		}
@@ -96,7 +93,7 @@ local function clearSlotVisual(slotBase: BasePart)
 	end
 end
 
-local function cloneBrainrotToSlot(name: string, level: number, slotBase: BasePart): Instance?
+local function cloneBrainrotToSlot(name: string, level: number, slotBase: BasePart, mutation: string): Instance?
 	local rarity = BrainrotData.GetCollectibleRarity(name)
 	if not rarity then return nil end
 
@@ -125,10 +122,19 @@ local function cloneBrainrotToSlot(name: string, level: number, slotBase: BasePa
 		
 		local frame = statsGui:FindFirstChild("Frame")
 		if frame then
-			local rateBase = BrainrotData.GetRate(name, "None")
+			-- 💰 PASS THE MUTATION TO GET THE MULTIPLIER!
+			local rateBase = BrainrotData.GetRate(name, mutation or "None")
 			local income = calculateIncome(rateBase, level)
 			
-			if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = name end
+			if frame:FindFirstChild("BrainrotName") then 
+				local mutTag = (mutation and mutation ~= "None") and ("[" .. string.upper(mutation) .. "] ") or ""
+				frame.BrainrotName.Text = mutTag .. name 
+				
+				-- 🎨 Color the text!
+				if mutation and mutation ~= "None" and BrainrotData.MutationColors[mutation] then
+					frame.BrainrotName.TextColor3 = BrainrotData.MutationColors[mutation]
+				end
+			end
 			if frame:FindFirstChild("Class") then frame.Class.Text = rarity end
 			if frame:FindFirstChild("Level") then frame.Level.Text = "Lv." .. level end
 			if frame:FindFirstChild("Rate") then frame.Rate.Text = "$" .. income .. "/s" end
@@ -139,6 +145,10 @@ local function cloneBrainrotToSlot(name: string, level: number, slotBase: BasePa
 	local timerGui = clone:FindFirstChild("TimerGui", true)
 	if timerGui then 
 		timerGui.Enabled = false 
+	end
+
+	if mutation and mutation ~= "None" and BrainrotData.MutationApplyFunctions[mutation] then
+		BrainrotData.MutationApplyFunctions[mutation](clone)
 	end
 
 	clone.Parent = slotBase
@@ -274,22 +284,40 @@ function BaseManager.releaseBase(player: Player)
 end
 
 function BaseManager.applyFloorState(baseModel: Model, unlockedFloors: number)
+	-- 1. Physical Floors (Walls, Roof, etc.)
 	local floorsFolder = baseModel:FindFirstChild("Floors")
-	if not floorsFolder then return end
+	if floorsFolder then
+		for _, floorObj in floorsFolder:GetChildren() do
+			local floorNum = tonumber(floorObj.Name:match("%d+"))
+			if not floorNum or floorNum <= 1 then continue end
 
-	for _, floorObj in floorsFolder:GetChildren() do
-		local floorNum = tonumber(floorObj.Name:match("%d+"))
-		if not floorNum or floorNum <= 1 then continue end
-
-		local locked = floorNum > (unlockedFloors or 1)
-		local function toggle(part: BasePart)
-			part.Transparency = if locked then 1 else 0
-			part.CanCollide   = not locked
+			local locked = floorNum > (unlockedFloors or 1)
+			for _, desc in floorObj:GetDescendants() do
+				if desc:IsA("BasePart") then
+					desc.Transparency = if locked then 1 else 0
+					desc.CanCollide   = not locked
+				end
+			end
 		end
+	end
 
-		if floorObj:IsA("BasePart") then toggle(floorObj) end
-		for _, desc in floorObj:GetDescendants() do
-			if desc:IsA("BasePart") then toggle(desc) end
+	-- 2. Slots (Calculating which floor they belong to)
+	local slotsFolder = baseModel:FindFirstChild("Slots") or baseModel:FindFirstChild("Slows")
+	if slotsFolder then
+		for _, slotModel in pairs(slotsFolder:GetChildren()) do
+			local slotNum = tonumber(slotModel.Name:match("%d+"))
+			if slotNum then
+				-- Calculate floor: e.g., if SLOTS_PER_FLOOR is 10, Slot 11 = Floor 2
+				local floorOfSlot = math.ceil(slotNum / GameConfig.SLOTS_PER_FLOOR)
+				local locked = floorOfSlot > (unlockedFloors or 1)
+				
+				for _, part in pairs(slotModel:GetDescendants()) do
+					if part:IsA("BasePart") then
+						part.Transparency = if locked then 1 else 0
+						part.CanCollide   = not locked
+					end
+				end
+			end
 		end
 	end
 end
@@ -307,7 +335,7 @@ function BaseManager.rebuildBase(player: Player)
 	local slots = getSlotParts(baseModel)
 	for slotKey, info in pairs(pd.Brainrots.BrainrotsSlots or {}) do
 		if (info.Level or 0) > 0 and (info.Brainrot or "") ~= "" and slots[slotKey] then
-			cloneBrainrotToSlot(info.Brainrot, info.Level, slots[slotKey].Base)
+			cloneBrainrotToSlot(info.Brainrot, info.Level, slots[slotKey].Base, info.Mutation or "None")
 		end
 	end
 
@@ -321,6 +349,27 @@ function BaseManager.rebuildBase(player: Player)
 	BaseManager.setupCashRegister(player, baseModel)
 
 	BaseManager.updateAllPrompts(baseModel, player)
+
+	-- 📛 Set the Owner's Name on the Sign
+	-- We look for "Sign", but only the one that has our specific "NameDisplay" inside
+	local sign = baseModel:FindFirstChild("Sign", true)
+	if sign then
+		local display = sign:FindFirstChild("NameDisplay", true)
+		if display then
+			display.Text = player.Name .. "'s Laboratory"
+			display.TextColor3 = Color3.fromRGB(255, 255, 255)
+			display.TextStrokeTransparency = 0.5
+		else
+			-- If this 'Sign' didn't have NameDisplay, keep looking for others!
+			for _, otherSign in pairs(baseModel:GetDescendants()) do
+				if otherSign.Name == "Sign" and otherSign:FindFirstChild("NameDisplay", true) then
+					local otherDisplay = otherSign:FindFirstChild("NameDisplay", true)
+					otherDisplay.Text = player.Name .. "'s Laboratory"
+					break
+				end
+			end
+		end
+	end
 end
 
 -- ── Slot prompt wiring & Mechanics ─────────────────────────────────────────────
@@ -352,7 +401,8 @@ function BaseManager.updateAllPrompts(baseModel: Model, player: Player)
 		local placeP  = getOrCreatePrompt(slotInfo.Base, "PlacePrompt", "Place Brainrot")
 		local pickupP = getOrCreatePrompt(slotInfo.Base, "PickupPrompt", "Pick Up")
 		placeP.ObjectText  = "Slot " .. slotInfo.Num
-		pickupP.ObjectText = isOccupied and slotData.Brainrot or ""
+		local rarity = isOccupied and BrainrotData.GetCollectibleRarity(slotData.Brainrot) or "Common"
+		pickupP.ObjectText = isOccupied and ("[" .. rarity .. "] " .. slotData.Brainrot) or ""
 		placeP.Enabled  = not isOccupied
 		pickupP.Enabled = isOccupied
 
@@ -390,7 +440,7 @@ function BaseManager.updateAllPrompts(baseModel: Model, player: Player)
 
 				if not slotData or (slotData.Level or 0) == 0 then return end
 
-				local rate = BrainrotData.GetRate(slotData.Brainrot, "None")
+				local rate = BrainrotData.GetRate(slotData.Brainrot, slotData.Mutation or "None")
 				if not rate then return end
 				
 				local cost = calculateUpgradeCost(rate, slotData.Level or 1)
@@ -477,13 +527,19 @@ function BaseManager.connectSlotPrompts()
 				if not item or not item.Name then return end
 
 				local itemLevel = item.Level or 1
-				clearSlotVisual(slotInfo.Base)
-				cloneBrainrotToSlot(item.Name, itemLevel, slotInfo.Base)
+				-- ✨ Grab the mutation from the backpack item!
+				local itemMutation = item.Mutation or "None"
 				
+				clearSlotVisual(slotInfo.Base)
+				-- Pass the mutation to the visual cloner!
+				cloneBrainrotToSlot(item.Name, itemLevel, slotInfo.Base, itemMutation)
+				
+				-- 💾 Save the mutation to the Base Slot data!
 				pd.Brainrots.BrainrotsSlots[slotKey] = { 
 					Brainrot = item.Name, 
 					Level = itemLevel, 
-					Money = 0 
+					Money = 0,
+					Mutation = itemMutation 
 				}
 				BaseManager.updateAllPrompts(baseModel, player)
 			end)
@@ -493,14 +549,41 @@ function BaseManager.connectSlotPrompts()
 				if assignments[player] ~= i then return end
 				local pd = playerData[player]
 				local slotData = pd.Brainrots.BrainrotsSlots[slotKey]
-				local rarity = BrainrotData.GetCollectibleRarity(slotData.Brainrot)
+				
+				-- 🛑 Safety Check: Don't try to pick up air
+				if not slotData or (slotData.Brainrot or "") == "" then return end
 
-				if collectionMgr.addToBackpack(player, slotData.Brainrot, rarity or "Common", slotData.Level) then
+				local name = slotData.Brainrot
+				local rarity = BrainrotData.GetCollectibleRarity(name) or "Common"
+				local level = slotData.Level or 1
+				-- ✨ Grab the saved mutation!
+				local savedMutation = slotData.Mutation or "None"
+
+				-- 🎒 Attempt to add to backpack (Pass the mutation!)
+				-- 🎒 Attempt to add to backpack (Pass the mutation!)
+				if collectionMgr.addToBackpack(player, name, rarity, level, savedMutation) then
+					-- ✅ THE FIX: Treat 'remotes' as a table, not a Folder
+					local remotes = BaseManager._remotes
+					if remotes and remotes.RefreshInventory then
+						remotes.RefreshInventory:FireClient(player)
+					end
+
+					-- 💰 NEW: AUTO-COLLECT UNCLAIMED MONEY!
+					if slotData.Money and slotData.Money > 0 then
+						local amt = math.floor(slotData.Money)
+						BaseManager.addMoney(player, amt)
+						-- Optional: Let them know they got the money!
+						BaseManager._remotes.NotifyPlayer:FireClient(player, "Auto-collected $" .. amt .. " from slot!")
+					end
+
+					-- Clear the data and the 3D model
 					pd.Brainrots.BrainrotsSlots[slotKey] = { Brainrot = "", Level = 0, Money = 0 }
 					clearSlotVisual(slotInfo.Base)
+					
+					-- Update the pads so they show "Place Brainrot" again
 					BaseManager.updateAllPrompts(baseModel, player)
 				else
-					BaseManager._remotes.NotifyPlayer:FireClient(player, "Backpack full!")
+					BaseManager._remotes.NotifyPlayer:FireClient(player, "🎒 Backpack is full!")
 				end
 			end)
 
@@ -539,7 +622,7 @@ local function startIncomeLoop()
 
 				for slotKey, slotData in pairs(pd.Brainrots.BrainrotsSlots or {}) do
 					if (slotData.Level or 0) > 0 and (slotData.Brainrot or "") ~= "" then
-						local rate = BrainrotData.GetRate(slotData.Brainrot, "None") or 0
+						local rate = BrainrotData.GetRate(slotData.Brainrot, slotData.Mutation or "None") or 0
 						local incomePerSec = calculateIncome(rate, slotData.Level)
 						
 						-- RAW INCOME ONLY (Multiplier is handled at collection)

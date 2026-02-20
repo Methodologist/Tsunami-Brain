@@ -155,21 +155,25 @@ local function giveToolToPlayer(player: Player, itemName: string, rarity: string
 	-- FIX: Use the exact level passed to the function
 	local savedLevel = explicitLevel or 1
 	tool:SetAttribute("Level", savedLevel)
-	
-	-- UPDATE THE TOOL'S OVERHEAD UI
+
+	-- 📛 UPDATE THE TOOL'S OVERHEAD UI
 	local statsGui = tool:FindFirstChild("StatsGui", true)
-	if statsGui and statsGui:FindFirstChild("Frame") then
+	if statsGui then
 		statsGui.Enabled = true
-		local frame = statsGui.Frame
+		-- Ensure the UI is stuck to the Handle so it follows the player's hand
+		statsGui.Adornee = tool:FindFirstChild("Handle")
 		
-		local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
-		local baseRate = BrainrotData.GetRate(itemName, "None") or 0
-		local income = math.floor(math.max(1, (baseRate * 0.1)) * savedLevel)
-		
-		if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = itemName end
-		if frame:FindFirstChild("Class") then frame.Class.Text = rarity:upper() end
-		if frame:FindFirstChild("Level") then frame.Level.Text = "Lv." .. savedLevel end
-		if frame:FindFirstChild("Rate") then frame.Rate.Text = "$" .. income .. "/s" end
+		local frame = statsGui:FindFirstChild("Frame")
+		if frame then
+			local BrainrotData = require(game.ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+			local baseRate = BrainrotData.GetRate(itemName, "None") or 0
+			local income = math.floor(baseRate * savedLevel)
+			
+			if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = itemName end
+			if frame:FindFirstChild("Class") then frame.Class.Text = rarity:upper() end
+			if frame:FindFirstChild("Level") then frame.Level.Text = "Lv." .. savedLevel end
+			if frame:FindFirstChild("Rate") then frame.Rate.Text = "$" .. income .. "/s" end
+		end
 	end
 
 	tool.Parent = robloxBP
@@ -231,62 +235,98 @@ local function removeCarriedVisual(player: Player)
 		v:Destroy()
 		carriedVisuals[player] = nil
 	end
+
+	-- 📛 CLEANUP: Search the whole character for the tag just in case
+	local char = player.Character
+	if char then
+		for _, desc in pairs(char:GetDescendants()) do
+			if desc.Name == "ActiveBrainrotDisplay" then
+				desc:Destroy()
+			end
+		end
+	end
 end
 
-local function attachCarriedVisual(player: Player, templateObj: Instance, name: string, rarity: string)
+local function attachCarriedVisual(player: Player, templateObj: Instance, name: string, rarity: string, mutation: string)
 	local char = player.Character
-	if not char then return end
-	local head = char:FindFirstChild("Head")
-	if not head then return end
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
 
+	-- 1. Clean up any existing display first
 	removeCarriedVisual(player)
 
+	-- 2. 🏗️ BUILD A FRESH UI (Ignore the model's UI entirely)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "ActiveBrainrotDisplay"
+	billboard.Adornee = root
+	billboard.Parent = root
+	billboard.Size = UDim2.new(0, 200, 0, 80)
+	billboard.AlwaysOnTop = true
+	billboard.ExtentsOffset = Vector3.new(0, 6, 0) -- High above head
+	billboard.ResetOnSpawn = false
+
+	local frame = Instance.new("Frame", billboard)
+	frame.Size = UDim2.new(1, 0, 1, 0)
+	frame.BackgroundTransparency = 1
+
+	-- We put the missing creation lines back in!
+	local nameLabel = Instance.new("TextLabel", frame)
+	nameLabel.Size = UDim2.new(1, 0, 0.4, 0)
+	
+	local mutTag = (mutation and mutation ~= "None") and ("[" .. string.upper(mutation) .. "] ") or ""
+	nameLabel.Text = mutTag .. name
+	
+	-- ✨ MATCH THE MUTATION COLOR!
+	local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+	if mutation and mutation ~= "None" and BrainrotData.MutationColors[mutation] then
+		nameLabel.TextColor3 = BrainrotData.MutationColors[mutation]
+	else
+		nameLabel.TextColor3 = Color3.new(1, 1, 1) -- Default white
+	end
+
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.TextStrokeTransparency = 0
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextScaled = true
+
+	local rarityLabel = Instance.new("TextLabel", frame)
+	rarityLabel.Position = UDim2.new(0, 0, 0.4, 0)
+	rarityLabel.Size = UDim2.new(1, 0, 0.3, 0)
+	rarityLabel.Text = rarity:upper()
+	rarityLabel.TextColor3 = Color3.fromRGB(255, 215, 0) -- Gold color
+	rarityLabel.BackgroundTransparency = 1
+	rarityLabel.TextStrokeTransparency = 0
+	rarityLabel.Font = Enum.Font.GothamBold
+	rarityLabel.TextScaled = true
+
+	-- 3. 📦 Attach the physical model
 	local clone = templateObj:Clone()
 	clone.Name = "CarriedBrainrot"
-
-	for _, d in clone:GetDescendants() do
-		if d:IsA("ProximityPrompt") or d:IsA("BaseScript") then 
-			d:Destroy() 
-		end
-	end
-
-	local innerModel = clone:FindFirstChildWhichIsA("Model") or clone
 	
-	local root = clone:FindFirstChild("Root") or innerModel:FindFirstChild("Root")
-	if root and root:FindFirstChild("TimerGui") then
-		root.TimerGui.Enabled = false
+	-- ✨ APPLY MUTATION VISUALS TO YOUR HEAD ITEM!
+	local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+	if mutation and BrainrotData.MutationApplyFunctions[mutation] then
+		BrainrotData.MutationApplyFunctions[mutation](clone)
 	end
-
-	local extents = innerModel:FindFirstChild("ModelExtents")
-	if extents and extents:FindFirstChild("StatsGui") then
-		extents.StatsGui.Enabled = true
-		local frame = extents.StatsGui:FindFirstChild("Frame")
-		if frame then
-			if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = name end
-			if frame:FindFirstChild("Class") then frame.Class.Text = rarity end
-			if frame:FindFirstChild("Level") then frame.Level.Text = "Lv.1" end
-			if frame:FindFirstChild("Rate") then frame.Rate.Text = "Carried" end
-		end
-	end
-
-	local function prepPart(p: BasePart)
-		p.Anchored    = false
-		p.CanCollide = false
-		p.CanTouch    = false
-		p.CanQuery    = false
-		p.Massless    = true
+	
+	-- Strip the model of its OWN internal GUIs so they don't flicker
+	for _, d in pairs(clone:GetDescendants()) do
+		if d:IsA("BillboardGui") or d:IsA("SurfaceGui") then d:Destroy() end
 	end
 
 	clone.Parent = char
+	local head = char:FindFirstChild("Head")
 	if clone:IsA("Model") then
-		clone:PivotTo(head.CFrame * CFrame.new(0, head.Size.Y + 1, 0))
+		clone:PivotTo(head.CFrame * CFrame.new(0, 2.5, 0))
 	else
-		clone.CFrame = head.CFrame * CFrame.new(0, head.Size.Y + 1, 0)
+		clone.CFrame = head.CFrame * CFrame.new(0, 2.5, 0)
 	end
 
 	for _, p in clone:GetDescendants() do
 		if p:IsA("BasePart") then 
-			prepPart(p) 
+			p.Anchored = false
+			p.CanCollide = false
+			p.Massless = true
 			local weld = Instance.new("WeldConstraint")
 			weld.Part0 = head
 			weld.Part1 = p
@@ -428,7 +468,7 @@ function CollectionManager.setBackpack(player: Player, bp)
 	end)
 end
 
-function CollectionManager.addToBackpack(player, name, rarity, level)
+function CollectionManager.addToBackpack(player, name, rarity, level, mutation)
 	local bp = CollectionManager.getBackpack(player) 
 	
 	if not bp then return false end
@@ -439,7 +479,8 @@ function CollectionManager.addToBackpack(player, name, rarity, level)
 	table.insert(bp, {
 		Name = name,
 		Rarity = rarity,
-		Level = level or 1 
+		Level = level or 1,
+		Mutation = mutation or "None" -- 💾 Save to base!
 	})
 	
 	-- Actually give the physical tool
@@ -487,9 +528,20 @@ function CollectionManager.removeHighestRarity(player: Player): ({ Name: string,
 	return returnItem
 end
 
+local HttpService = game:GetService("HttpService")
+
 function CollectionManager.sendBackpackUpdate(player: Player)
+	local backpack = playerBackpacks[player] or {}
 	local remote = CollectionManager._remotes.UpdateBackpack
-	if remote then remote:FireClient(player, playerBackpacks[player] or {}) end
+	
+	-- 1. Send the standard update for the hotbar/inventory UI
+	if remote then 
+		remote:FireClient(player, backpack) 
+	end
+
+	-- 2. 💾 NEW: Save the data as an Attribute for the Gift/Trade GUIs
+	-- We turn the table into a String (JSON) so the Attribute can hold it
+	player:SetAttribute("BackpackData", HttpService:JSONEncode(backpack))
 end
 
 function CollectionManager.removeToolByName(player: Player, itemName: string, rarity: string)
@@ -497,7 +549,8 @@ function CollectionManager.removeToolByName(player: Player, itemName: string, ra
 end
 
 -- [UPDATED] Uses the correct baseMgr check for capacity
-function CollectionManager.addToCarried(player: Player, name: string, rarity: string, templateObj: Instance): boolean
+-- ⚠️ Notice the new 'mutation' parameter at the end!
+function CollectionManager.addToCarried(player: Player, name: string, rarity: string, templateObj: Instance, mutation: string): boolean
 	local carried = playerCarried[player]
 	if not carried then return false end
 
@@ -511,8 +564,9 @@ function CollectionManager.addToCarried(player: Player, name: string, rarity: st
 
 	if #carried >= maxCarry then return false end
 
-	table.insert(carried, { Name = name, Rarity = rarity })
-	attachCarriedVisual(player, templateObj, name, rarity)
+	-- 💾 Save the mutation to their hands!
+	table.insert(carried, { Name = name, Rarity = rarity, Mutation = mutation or "None" })
+	attachCarriedVisual(player, templateObj, name, rarity, mutation)
 	CollectionManager.sendCarriedUpdate(player)
 	return true
 end
@@ -550,7 +604,8 @@ function CollectionManager.depositCarried(player: Player)
 
 	local count = 0
 	for _, item in carried do
-		if CollectionManager.addToBackpack(player, item.Name, item.Rarity, 1) then
+		-- ⚠️ Notice we added 'item.Mutation' to the very end of this line!
+		if CollectionManager.addToBackpack(player, item.Name, item.Rarity, 1, item.Mutation) then
 			count += 1
 		end
 	end
@@ -687,6 +742,28 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 	local clone = template:Clone()
 	clone.Name = "Pickup_" .. rarity .. "_" .. templateName
 
+	-- 🎲 1. ROLL THE MUTATION DICE
+	local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+	local rand = math.random()
+	local cumulative = 0
+	local chosenMutation = "None"
+
+	for mutation, chance in pairs(BrainrotData.MutationDropChances) do
+		cumulative += chance
+		if rand <= cumulative then
+			chosenMutation = mutation
+			break
+		end
+	end
+
+	-- ✨ 2. APPLY THE VISUALS
+	if BrainrotData.MutationApplyFunctions[chosenMutation] then
+		BrainrotData.MutationApplyFunctions[chosenMutation](clone)
+	end
+
+	-- 💾 3. SAVE IT SO THE PLAYER CAN PICK IT UP
+	clone:SetAttribute("Mutation", chosenMutation)
+
 	local pos = randomPointOnPart(floorPart)
 	if clone:IsA("Model") then clone:PivotTo(CFrame.new(pos)) else clone.CFrame = CFrame.new(pos) end
 
@@ -708,7 +785,15 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 				["Legendary"] = Color3.fromRGB(255, 170, 0),
 			}
 
-			if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = templateName end
+			if frame:FindFirstChild("BrainrotName") then 
+				local mutTag = (chosenMutation and chosenMutation ~= "None") and ("[" .. string.upper(chosenMutation) .. "] ") or ""
+				frame.BrainrotName.Text = mutTag .. templateName 
+				
+				-- ✨ MATCH THE MUTATION COLOR!
+				if chosenMutation and chosenMutation ~= "None" and BrainrotData.MutationColors[chosenMutation] then
+					frame.BrainrotName.TextColor3 = BrainrotData.MutationColors[chosenMutation]
+				end
+			end
 			
 			if frame:FindFirstChild("Class") then 
 				frame.Class.Text = rarity:upper()
@@ -752,7 +837,9 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = "Pick Up"
-	prompt.ObjectText = templateName .. " (" .. rarity .. ")"
+	
+	local mutTag = (chosenMutation and chosenMutation ~= "None") and ("[" .. string.upper(chosenMutation) .. "] ") or ""
+	prompt.ObjectText = mutTag .. templateName .. " (Divine)"
 	prompt.HoldDuration = 1
 	prompt.MaxActivationDistance = 10
 	prompt.RequiresLineOfSight = false
@@ -794,7 +881,7 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 		local carried = playerCarried[player]
 		if not carried then return end
 		
-		local success = CollectionManager.addToCarried(player, templateName, rarity, template)
+		local success = CollectionManager.addToCarried(player, templateName, rarity, template, clone:GetAttribute("Mutation"))
 		
 		if success then
 			clone:SetAttribute("PickedUp", true)
@@ -820,6 +907,26 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 	local clone = template:Clone()
 	clone.Name = "Pickup_Divine_" .. templateName
 
+	-- 🎲 ROLL THE MUTATION DICE FOR DIVINE
+	local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+	local rand = math.random()
+	local cumulative = 0
+	local chosenMutation = "None"
+
+	for mutation, chance in pairs(BrainrotData.MutationDropChances) do
+		cumulative += chance
+		if rand <= cumulative then
+			chosenMutation = mutation
+			break
+		end
+	end
+
+	-- ✨ APPLY THE VISUALS
+	if BrainrotData.MutationApplyFunctions[chosenMutation] then
+		BrainrotData.MutationApplyFunctions[chosenMutation](clone)
+	end
+	clone:SetAttribute("Mutation", chosenMutation)
+
 	local pos = randomPointOnPart(floorPart)
 	if clone:IsA("Model") then clone:PivotTo(CFrame.new(pos)) else clone.CFrame = CFrame.new(pos) end
 
@@ -831,7 +938,15 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 		statsGui.Enabled = true
 		local frame = statsGui:FindFirstChild("Frame")
 		if frame then
-			if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = templateName end
+			if frame:FindFirstChild("BrainrotName") then 
+				local mutTag = (chosenMutation and chosenMutation ~= "None") and ("[" .. string.upper(chosenMutation) .. "] ") or ""
+				frame.BrainrotName.Text = mutTag .. templateName 
+				
+				-- ✨ MATCH THE MUTATION COLOR!
+				if chosenMutation and chosenMutation ~= "None" and BrainrotData.MutationColors[chosenMutation] then
+					frame.BrainrotName.TextColor3 = BrainrotData.MutationColors[chosenMutation]
+				end
+			end
 			if frame:FindFirstChild("Class") then frame.Class.Text = "DIVINE" end
 			if frame:FindFirstChild("Level") then frame.Level.Text = "???" end
 			if frame:FindFirstChild("Rate") then frame.Rate.Text = "ULTRA RARE" end
@@ -863,7 +978,8 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = "Pick Up"
-	prompt.ObjectText = templateName .. " (Divine)"
+	local mutTag = (chosenMutation and chosenMutation ~= "None") and ("[" .. string.upper(chosenMutation) .. "] ") or ""
+	prompt.ObjectText = mutTag .. templateName .. " (Divine)"
 
 	local rarityTimes = {
 		Common = 1.0,
@@ -875,7 +991,7 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 		Divine = 1  -- High stakes, but needs to be physically possible
 	}
 
-	prompt.HoldDuration = rarityTimes[rarity] or 1.0
+	prompt.HoldDuration = rarityTimes["Divine"] or 3.0
 	prompt.MaxActivationDistance = 12
 	prompt.RequiresLineOfSight = false
 	prompt.Parent = promptParent
@@ -926,7 +1042,8 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 			return
 		end
 
-		local added = CollectionManager.addToCarried(player, templateName, "Divine", template)
+		-- 💾 This grabs the mutation off the physical model and saves it to your hands
+		local added = CollectionManager.addToCarried(player, templateName, "Divine", template, clone:GetAttribute("Mutation"))
 		if not added then return end
 
 		clone:SetAttribute("PickedUp", true)
@@ -963,14 +1080,14 @@ function CollectionManager.dropLastCarried(player: Player)
 
 	-- 3. Spawn
 	print("📦 [Server] Attempting to spawn: " .. itemData.Name) -- CHECKPOINT 3
-	CollectionManager.spawnDroppedItem(itemData.Rarity, itemData.Name, spawnPos)
+	CollectionManager.spawnDroppedItem(itemData.Rarity, itemData.Name, spawnPos, itemData.Mutation)
 
 	-- 4. Visuals & Update
 	if #carried > 0 then
 		local nextItem = carried[#carried]
 		local templateObj = CollectionManager.getTemplate(nextItem.Rarity, nextItem.Name)
 		if templateObj then
-			attachCarriedVisual(player, templateObj, nextItem.Name, nextItem.Rarity)
+			attachCarriedVisual(player, templateObj, nextItem.Name, nextItem.Rarity, nextItem.Mutation)
 		end
 	else
 		removeCarriedVisual(player)
@@ -992,7 +1109,7 @@ function CollectionManager.getTemplate(rarity: string, name: string): Instance?
 end
 
 -- Function to spawn the item at a specific spot (not a random floor part)
-function CollectionManager.spawnDroppedItem(rarity: string, templateName: string, pos: Vector3)
+function CollectionManager.spawnDroppedItem(rarity: string, templateName: string, pos: Vector3, mutation: string)
 	local template = CollectionManager.getTemplate(rarity, templateName)
 	if not template then return end
 
@@ -1006,6 +1123,15 @@ function CollectionManager.spawnDroppedItem(rarity: string, templateName: string
 	end
 
 	local innerModel = clone:FindFirstChildWhichIsA("Model") or clone
+
+	-- ✨ NEW: Apply mutation visuals to the dropped item!
+	local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+	if mutation and BrainrotData.MutationApplyFunctions[mutation] then
+		BrainrotData.MutationApplyFunctions[mutation](clone)
+	end
+	
+	-- 💾 Save it to the physical model so the next person picks up the mutation
+	clone:SetAttribute("Mutation", mutation or "None")
 
 	-- ✅ FIX 1: GHOST PHYSICS
 	-- Changed CanCollide to false so you don't trip over the item
@@ -1023,8 +1149,9 @@ function CollectionManager.spawnDroppedItem(rarity: string, templateName: string
 	if promptParent then
 		-- ✅ FIX 2: THE "PICK UP" PROMPT
 		local prompt = Instance.new("ProximityPrompt")
-		prompt.ActionText = "Pick Up" -- Replaces the generic "Take"
-		prompt.ObjectText = templateName .. " (" .. rarity .. ")"
+		prompt.ActionText = "Pick Up"
+		local mutTag = (mutation and mutation ~= "None") and ("[" .. string.upper(mutation) .. "] ") or ""
+		prompt.ObjectText = mutTag .. templateName .. " (" .. rarity .. ")"
 		prompt.HoldDuration = 1
 		prompt.MaxActivationDistance = 10
 		prompt.RequiresLineOfSight = false
@@ -1055,7 +1182,7 @@ function CollectionManager.spawnDroppedItem(rarity: string, templateName: string
 
 		-- ✅ FIX 4: SMART PICKUP
 		prompt.Triggered:Connect(function(player)
-			if CollectionManager.addToCarried(player, templateName, rarity, template) then
+			if CollectionManager.addToCarried(player, templateName, rarity, template, clone:GetAttribute("Mutation")) then
 				clone:Destroy()
 			else
 				-- Let them know if they are still at max capacity

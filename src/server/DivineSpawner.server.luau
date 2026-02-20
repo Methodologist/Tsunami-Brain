@@ -14,8 +14,24 @@ local isSpawned = false
 
 -- 🗺️ Map Objects
 local spawnPad = workspace:WaitForChild("DivineSpawnPad", 10)
-local board = workspace:FindFirstChild("CountdownBoard")
-local timeDisplay = board and board:FindFirstChild("TimeDisplay", true)
+
+-- 📡 NEW: This finds every CountdownBoard in the game
+local allBoardLabels = {}
+for _, item in pairs(workspace:GetDescendants()) do
+	if item.Name == "CountdownBoard" then
+		local label = item:FindFirstChild("TimeDisplay", true)
+		if label then
+			table.insert(allBoardLabels, label)
+		end
+	end
+end
+
+-- 🪄 Helper function to update all boards at the same time
+local function updateAllBoards(text)
+	for _, label in pairs(allBoardLabels) do
+		label.Text = text
+	end
+end
 
 local function formatTime(seconds)
 	local m = math.floor(seconds / 60)
@@ -106,16 +122,16 @@ task.spawn(function()
 		for timeLeft = SPAWN_TIME, 0, -1 do
 			-- Pause the timer if the item is currently waiting to be picked up
 			while isSpawned do
-				if timeDisplay then timeDisplay.Text = "WAITING FOR CLAIM!" end
+				updateAllBoards("WAITING FOR CLAIM!")
 				task.wait(1)
 			end
 			
-			if timeDisplay then timeDisplay.Text = "NEXT DIVINE IN: " .. formatTime(timeLeft) end
+			updateAllBoards("NEXT DIVINE IN: " .. formatTime(timeLeft))
 			task.wait(1)
 		end
 		
 		-- ... (Look for the Spawn phase section near the bottom)
-		if timeDisplay then timeDisplay.Text = "DIVINE SPAWNED!" end
+		updateAllBoards("DIVINE SPAWNED!")
 		
 		-- 🔊 THE ALARM: Play the global sound
 		local alarm = game:GetService("SoundService"):FindFirstChild("DivineAlarm")
@@ -128,3 +144,5 @@ task.spawn(function()
 		spawnDivine()
 	end
 end)
+
+return DivineSpawner
