@@ -402,13 +402,15 @@ local function setupInteractions()
 			end
 		end
 
+		-- Find this inside your HUDClient setupInteractions()
 		if acceptBtn then
 			acceptBtn.Activated:Connect(function()
 				local senderId = giftRequest:GetAttribute("SenderId")
 				if senderId and remotes.RespondToGift then
 					remotes.RespondToGift:FireServer(senderId, true)
 				end
-				giftRequest.Enabled = false
+				-- 🛑 CLOSE IMMEDIATELY
+				giftRequest.Enabled = false 
 			end)
 		end
 
@@ -570,6 +572,7 @@ function HUDClient.renderGiftSelector(targetPlayerRaw)
 	-- 🛠️ 1. AUTO-BUILD THE WINDOW
 	local sg = Instance.new("ScreenGui")
 	sg.Name = "LiveTradeUI"
+	sg.ResetOnSpawn = true
 	sg.Enabled = false
 	sg.Parent = playerGui
 	liveTradeUI = sg
@@ -682,8 +685,6 @@ function HUDClient.renderGiftSelector(targetPlayerRaw)
 	end)
 end
 
--- Refreshes your bottom inventory list
--- Refreshes your bottom inventory list
 function HUDClient.refreshTradeInventory()
 	-- 🛡️ 1. Make sure the ScreenGui exists
 	if not liveTradeUI then return end
@@ -708,10 +709,16 @@ function HUDClient.refreshTradeInventory()
 		local btn = Instance.new("TextButton")
 		btn.Name = "Inv_" .. index
 		
+		-- ── ✨ NEW: STITCH VARIANT TAGS ──
+		local shinyTag = item.IsShiny and "✨ " or ""
+		local bigTag = item.IsBig and "BIG " or ""
 		local mut = item.Mutation or "None"
 		local mutTag = (mut ~= "None") and ("[" .. string.upper(mut) .. "] ") or ""
 		
-		btn.Text = mutTag .. item.Name .. " (Lv.".. (item.Level or 1) ..")"
+		-- Apply the full name with all tags to the button
+		btn.Text = shinyTag .. bigTag .. mutTag .. item.Name .. " (Lv.".. (item.Level or 1) ..")"
+		-- ────────────────────────────────
+		
 		btn.BackgroundColor3 = RARITY_COLORS[item.Rarity] or Color3.new(0.3, 0.3, 0.3)
 		btn.TextColor3 = Color3.new(1, 1, 1)
 		btn.Font = Enum.Font.GothamBold
@@ -741,10 +748,16 @@ local function drawOffer(listFrame, offerData, isMine)
 	for _, data in pairs(offerData) do
 		local btn = Instance.new(isMine and "TextButton" or "TextLabel")
 		
-		local mut = data.Item.Mutation or "None"
+		-- ✨ STITCH VARIANT TAGS FOR OFFERS
+		local item = data.Item
+		local shinyTag = item.IsShiny and "✨ " or ""
+		local bigTag = item.IsBig and "BIG " or ""
+		local mut = item.Mutation or "None"
 		local mutTag = (mut ~= "None") and ("[" .. string.upper(mut) .. "] ") or ""
 		
-		btn.Text = mutTag .. data.Item.Name .. " (Lv."..(data.Item.Level or 1)..")"
+		-- ✅ FIX: Added shinyTag and bigTag to the text line below
+		btn.Text = shinyTag .. bigTag .. mutTag .. data.Item.Name .. " (Lv."..(data.Item.Level or 1)..")"
+		
 		btn.Size = UDim2.new(1, 0, 0, 30)
 		btn.BackgroundColor3 = RARITY_COLORS[data.Item.Rarity] or Color3.new(0.3, 0.3, 0.3)
 		
@@ -1025,8 +1038,15 @@ function HUDClient.renderCollectionLog()
 	collectionLogUI = sg
 
 	local frame = Instance.new("Frame", sg)
+	frame.Name = "MainFrame"
 	frame.Size = UDim2.new(0, 650, 0, 500)
-	frame.Position = UDim2.new(0.5, -325, 0.5, -250)
+
+	-- 🛠️ THE FIX: Set AnchorPoint to the center of the UI element
+	frame.AnchorPoint = Vector2.new(0.5, 0.5) 
+
+	-- ➡️ CENTER ON SCREEN (Replaces the 1, -670 line)
+	frame.Position = UDim2.new(0.5, 0, 0.5, 0) 
+	
 	frame.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
 	Instance.new("UICorner", frame)
 	
@@ -1047,6 +1067,16 @@ function HUDClient.renderCollectionLog()
 	close.Activated:Connect(function() sg:Destroy() end)
 	Instance.new("UICorner", close)
 
+	-- ── 🧭 SIDE NAVIGATION ──
+	local navBar = Instance.new("Frame", frame)
+	navBar.Name = "SideNav"
+	navBar.Size = UDim2.new(0, 100, 1, -100)
+	navBar.Position = UDim2.new(0, -105, 0, 50)
+	navBar.BackgroundTransparency = 1
+
+	local navLayout = Instance.new("UIListLayout", navBar)
+	navLayout.Padding = UDim.new(0, 8)
+
 	local scroll = Instance.new("ScrollingFrame", frame)
 	scroll.Size = UDim2.new(1, -20, 1, -80)
 	scroll.Position = UDim2.new(0, 10, 0, 65)
@@ -1055,93 +1085,140 @@ function HUDClient.renderCollectionLog()
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
 
-	-- ── FIX 1: SET SORT ORDER TO LAYOUTORDER ──
 	local layout = Instance.new("UIListLayout", scroll)
 	layout.Padding = UDim.new(0, 15)
 	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	layout.SortOrder = Enum.SortOrder.LayoutOrder 
 
-	local brainrotFolder = game.ReplicatedStorage:WaitForChild("Brainrots") 
-	local discovered = player:GetAttribute("DiscoveredItems") or ""
+	-- ── 🛠️ DRAWING LOGIC ──
+	local function clearScroll()
+		for _, child in pairs(scroll:GetChildren()) do
+			if not child:IsA("UIListLayout") then child:Destroy() end
+		end
+	end
 
-	local rarityOrder = {"Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythical", "Cosmic", "Secret", "Divine"}
-	
-	-- ── FIX 2: TRACK LAYOUT ORDER ──
-	local orderCounter = 0
-
-	for _, rarityName in ipairs(rarityOrder) do
-		local rarityFolder = brainrotFolder:FindFirstChild(rarityName)
-		if not rarityFolder then continue end
-
-		-- 🏷️ Rarity Header
-		local header = Instance.new("TextLabel", scroll)
-		header.Size = UDim2.new(0.95, 0, 0, 35)
-		header.LayoutOrder = orderCounter
-		orderCounter += 1
+	local function drawItemsTab()
+		clearScroll()
+		local orderCounter = 0
 		
-		header.Text = rarityName:upper()
-		header.TextColor3 = Color3.new(1,1,1)
-		header.BackgroundColor3 = RARITY_COLORS[rarityName] or Color3.fromRGB(40, 40, 40)
-		header.Font = Enum.Font.GothamBold
-		header.TextSize = 18
-		Instance.new("UICorner", header)
+		-- Rarity Guide
+		local guideHeader = Instance.new("TextLabel", scroll)
+		guideHeader.Size = UDim2.new(0.95, 0, 0, 35)
+		guideHeader.Text = "📊 DROP RATES & VARIANTS"; guideHeader.LayoutOrder = orderCounter; orderCounter += 1
+		guideHeader.BackgroundColor3 = Color3.fromRGB(60, 60, 60); guideHeader.TextColor3 = Color3.new(1,1,1)
+		guideHeader.Font = Enum.Font.GothamBold; Instance.new("UICorner", guideHeader)
 
-		-- 🔲 Grid for this Rarity
-		local gridFrame = Instance.new("Frame", scroll)
-		gridFrame.Size = UDim2.new(0.95, 0, 0, 0)
-		gridFrame.LayoutOrder = orderCounter
-		orderCounter += 1
-		
-		gridFrame.AutomaticSize = Enum.AutomaticSize.Y
-		gridFrame.BackgroundTransparency = 1
+		local guideContent = Instance.new("TextLabel", scroll)
+		guideContent.Size = UDim2.new(0.95, 0, 0, 100)
+		-- Rates updated to your 1 in 100 Galaxy request
+		guideContent.Text = "🛠 VARIANTS:\nBig (25%) | ✨ Shiny (10%)\n\n🧬 MUTATIONS:\nEmerald (20%) | Gold (15%) | Blood (8%)\nDiamond (4%) | Nuclear (2%) | Galaxy (1%)"
+		guideContent.LayoutOrder = orderCounter; orderCounter += 1
+		guideContent.BackgroundColor3 = Color3.fromRGB(30,30,30); guideContent.TextColor3 = Color3.fromRGB(200,200,200)
+		Instance.new("UICorner", guideContent)
 
-		local grid = Instance.new("UIGridLayout", gridFrame)
-		grid.CellSize = UDim2.new(0, 110, 0, 110) -- Larger slots as requested
-		grid.CellPadding = UDim2.new(0, 10, 0, 10)
+		-- Rarity Loop
+		local brainrotFolder = game.ReplicatedStorage:WaitForChild("Brainrots") 
+		local discovered = player:GetAttribute("DiscoveredItems") or ""
+		local rarityOrder = {"Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythical", "Cosmic", "Secret", "Divine"}
 
-		for _, itemModel in pairs(rarityFolder:GetChildren()) do
-			local itemName = itemModel.Name
-			local isFound = string.find(discovered, itemName .. ",")
-			
-			local slot = Instance.new("Frame", gridFrame)
-			slot.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
-			Instance.new("UICorner", slot)
+		for _, rarityName in ipairs(rarityOrder) do
+			local rarityFolder = brainrotFolder:FindFirstChild(rarityName)
+			if not rarityFolder then continue end
 
-			local vp = Instance.new("ViewportFrame", slot)
-			vp.Size = UDim2.new(0.9, 0, 0.75, 0)
-			vp.Position = UDim2.new(0.05, 0, 0.05, 0)
-			vp.BackgroundTransparency = 1
+			local header = Instance.new("TextLabel", scroll)
+			header.Size = UDim2.new(0.95, 0, 0, 35); header.LayoutOrder = orderCounter; orderCounter += 1
+			header.Text = rarityName:upper(); header.Font = Enum.Font.GothamBold
+			header.BackgroundColor3 = RARITY_COLORS[rarityName] or Color3.fromRGB(40, 40, 40)
+			Instance.new("UICorner", header)
 
-			local wm = Instance.new("WorldModel", vp)
-			local clone = itemModel:Clone()
-			clone.Parent = wm
-			
-			local cam = Instance.new("Camera", vp)
-			vp.CurrentCamera = cam
-			
-			-- 🔍 ZOOM FIX: size.Magnitude * 0.75 makes items look larger
-			local cf, size = clone:GetBoundingBox()
-			cam.CFrame = CFrame.new(cf.Position + (cf.LookVector * (size.Magnitude * 0.75)), cf.Position)
+			local gridFrame = Instance.new("Frame", scroll)
+			gridFrame.Size = UDim2.new(0.95, 0, 0, 0); gridFrame.LayoutOrder = orderCounter; orderCounter += 1
+			gridFrame.AutomaticSize = Enum.AutomaticSize.Y; gridFrame.BackgroundTransparency = 1
+			local grid = Instance.new("UIGridLayout", gridFrame); grid.CellSize = UDim2.new(0, 110, 0, 110)
 
-			local nameLabel = Instance.new("TextLabel", slot)
-			nameLabel.Size = UDim2.new(1, 0, 0, 20)
-			nameLabel.Position = UDim2.new(0, 0, 0.8, 0)
-			nameLabel.BackgroundTransparency = 1
-			nameLabel.TextScaled = true
-			nameLabel.Font = Enum.Font.GothamMedium
-
-			if isFound then
-				nameLabel.Text = itemName
-				nameLabel.TextColor3 = RARITY_COLORS[rarityName] or Color3.new(1, 1, 1)
-				vp.ImageColor3 = Color3.new(1, 1, 1)
-			else
-				nameLabel.Text = "???"
-				nameLabel.TextColor3 = Color3.fromRGB(100, 100, 100)
-				vp.ImageColor3 = Color3.new(0, 0, 0)
-				vp.ImageTransparency = 0.6
+			for _, itemModel in pairs(rarityFolder:GetChildren()) do
+				local isFound = string.find(discovered, itemModel.Name .. ",")
+				local slot = Instance.new("Frame", gridFrame); slot.BackgroundColor3 = Color3.fromRGB(45, 45, 45); Instance.new("UICorner", slot)
+				local vp = Instance.new("ViewportFrame", slot); vp.Size = UDim2.new(0.9, 0, 0.75, 0); vp.BackgroundTransparency = 1
+				local wm = Instance.new("WorldModel", vp); itemModel:Clone().Parent = wm
+				local cam = Instance.new("Camera", vp); vp.CurrentCamera = cam
+				local cf, size = itemModel:GetBoundingBox(); cam.CFrame = CFrame.new(cf.Position + (cf.LookVector * (size.Magnitude * 0.75)), cf.Position)
+				local nl = Instance.new("TextLabel", slot); nl.Size = UDim2.new(1, 0, 0, 20); nl.Position = UDim2.new(0, 0, 0.8, 0)
+				nl.BackgroundTransparency = 1; nl.TextScaled = true; nl.Text = isFound and itemModel.Name or "???"
+				nl.TextColor3 = isFound and (RARITY_COLORS[rarityName] or Color3.new(1,1,1)) or Color3.fromRGB(100,100,100)
+				vp.ImageTransparency = isFound and 0 or 0.6; vp.ImageColor3 = isFound and Color3.new(1,1,1) or Color3.new(0,0,0)
 			end
 		end
 	end
+
+	local function drawMutationsTab()
+		clearScroll()
+		local orderCounter = 0
+		local BrainrotData = require(game.ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+		local discovered = player:GetAttribute("DiscoveredItems") or ""
+		local brainrotFolder = game.ReplicatedStorage:WaitForChild(GameConfig.BRAINROT_FOLDER)
+		
+		-- Mutation tiers from your BrainrotData
+		local mutations = {"Emerald", "Gold", "Blood", "Diamond", "Nuclear", "Galaxy"}
+		
+		for _, mutName in ipairs(mutations) do
+			-- 🏷️ Mutation Header
+			local header = Instance.new("TextLabel", scroll)
+			header.Size = UDim2.new(0.95, 0, 0, 40); header.LayoutOrder = orderCounter; orderCounter += 1
+			header.Text = "🧬 " .. mutName:upper() .. " COLLECTION"
+			header.TextColor3 = BrainrotData.MutationColors[mutName] or Color3.new(1,1,1)
+			header.BackgroundColor3 = Color3.fromRGB(40,40,40); header.Font = Enum.Font.GothamBold
+			Instance.new("UICorner", header)
+
+			-- 🔲 Grid for items with THIS mutation
+			local gridFrame = Instance.new("Frame", scroll)
+			gridFrame.Size = UDim2.new(0.95, 0, 0, 0); gridFrame.LayoutOrder = orderCounter; orderCounter += 1
+			gridFrame.AutomaticSize = Enum.AutomaticSize.Y; gridFrame.BackgroundTransparency = 1
+			local grid = Instance.new("UIGridLayout", gridFrame); grid.CellSize = UDim2.new(0, 90, 0, 90)
+
+			-- Loop through ALL rarities to find items discovered with this mutation
+			for _, rarFolder in pairs(brainrotFolder:GetChildren()) do
+				for _, itemModel in pairs(rarFolder:GetChildren()) do
+					-- Check for the new "Name_Mutation" format
+					local discoveryKey = itemModel.Name .. "_" .. mutName
+					local isFound = string.find(discovered, discoveryKey .. ",")
+					
+					if isFound then
+						local slot = Instance.new("Frame", gridFrame); slot.BackgroundColor3 = Color3.fromRGB(45, 45, 45); Instance.new("UICorner", slot)
+						local vp = Instance.new("ViewportFrame", slot); vp.Size = UDim2.new(1, 0, 1, 0); vp.BackgroundTransparency = 1
+						local wm = Instance.new("WorldModel", vp)
+						
+						local clone = itemModel:Clone()
+						clone.Parent = wm
+						
+						-- ✨ APPLY THE MUTATION VISUAL TO THE PREVIEW!
+						if BrainrotData.MutationApplyFunctions[mutName] then
+							BrainrotData.MutationApplyFunctions[mutName](clone)
+						end
+						
+						local cam = Instance.new("Camera", vp); vp.CurrentCamera = cam
+						local cf, size = clone:GetBoundingBox(); cam.CFrame = CFrame.new(cf.Position + (cf.LookVector * (size.Magnitude * 0.8)), cf.Position)
+					end
+				end
+			end
+		end
+	end
+
+	-- ── 🔘 TAB BUTTONS ──
+	local function createTabBtn(name, text, func)
+		local btn = Instance.new("TextButton", navBar)
+		btn.Name = name .. "Tab"; btn.Size = UDim2.new(1, 0, 0, 45)
+		btn.Text = text; btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40); btn.TextColor3 = Color3.new(1, 1, 1)
+		btn.Font = Enum.Font.GothamBold; Instance.new("UICorner", btn)
+		btn.Activated:Connect(func) -- This is what was missing!
+		return btn
+	end
+
+	createTabBtn("Items", "📦 ITEMS", drawItemsTab)
+	createTabBtn("Mutations", "🧬 MUTS", drawMutationsTab)
+
+	-- Default view
+	drawItemsTab()
 end
 
 local MarketplaceService = game:GetService("MarketplaceService")
@@ -1242,7 +1319,15 @@ function HUDClient.init(config, remotesTable)
 	local logBtn = Instance.new("TextButton", screenGui)
 	logBtn.Name = "CollectionLogBtn"
 	logBtn.Size = UDim2.new(0, 50, 0, 50)
-	logBtn.Position = UDim2.new(0, 10, 0.5, -25) -- Left edge, middle height
+
+	-- 🛠️ THE FIX: Set AnchorPoint to Top-Right
+	logBtn.AnchorPoint = Vector2.new(1, 0)
+
+	-- ➡️ MOVE TO UPPER RIGHT
+	-- This pins it 10 pixels from the right edge and 110 pixels down 
+	-- (so it doesn't overlap the Roblox top-bar or your Money display)
+	logBtn.Position = UDim2.new(1, -10, 0, 110)
+
 	logBtn.Text = "📖"
 	logBtn.TextSize = 30
 	logBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
@@ -1397,7 +1482,16 @@ function HUDClient.init(config, remotesTable)
 				end
 
 			elseif action == "Cancel" or action == "Success" then
-				liveTradeUI.Enabled = false
+				-- 🧹 COMPLETELY DESTROY the UI so it can't stay stuck
+				if liveTradeUI then
+					liveTradeUI:Destroy()
+					liveTradeUI = nil
+				end
+				
+				-- Also check for any "stuck" versions by name just in case
+				local stuck = playerGui:FindFirstChild("LiveTradeUI")
+				if stuck then stuck:Destroy() end
+
 				local msg = (action == "Success") and "Trade Successful!" or ("Trade Cancelled: " .. tostring(data1 or ""))
 				local color = (action == "Success") and Color3.fromRGB(50, 255, 50) or Color3.fromRGB(255, 50, 50)
 				HUDClient.showNotification(msg, color, 3)

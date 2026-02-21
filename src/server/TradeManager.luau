@@ -19,19 +19,34 @@ function TradeManager.init(config, remotesTable, collectionMgr)
 	CollectionManager = collectionMgr
 	
 	-- ── 1. HANDLE INCOMING INVITATION RESPONSES ──
+	-- ── 1. HANDLE INCOMING INVITATION RESPONSES ──
 	if remotes.RespondToGift then
 		remotes.RespondToGift.OnServerEvent:Connect(function(receiver, senderId, accepted)
-			-- ... We will move the logic from MainServer here shortly ...
 			local initiator = Players:GetPlayerByUserId(senderId)
-			if not initiator then return end
+			
+			-- 🛑 SAFETY CHECK: If initiator left, tell the receiver and ABORT
+			if not initiator then 
+				if remotes.NotifyPlayer then
+					remotes.NotifyPlayer:FireClient(receiver, "The player who invited you has left the game.", Color3.fromRGB(255, 100, 100))
+				end
+				-- Force the UI to close on the client even if it was stuck
+				remotes.UpdateTrade:FireClient(receiver, "Cancel") 
+				return 
+			end
 			
 			if accepted then
+				-- Check if they are already in a trade (prevents double-trading bugs)
+				if activeTrades[initiator.UserId] or activeTrades[receiver.UserId] then
+					remotes.NotifyPlayer:FireClient(receiver, "One of you is already in a trade!")
+					return
+				end
+
 				-- Start a live session
 				local session = {
 					P1 = initiator,
 					P2 = receiver,
-					P1Offer = {}, -- List of Backpack Indexes
-					P2Offer = {}, -- List of Backpack Indexes
+					P1Offer = {}, 
+					P2Offer = {}, 
 					P1Ready = false,
 					P2Ready = false
 				}
@@ -43,6 +58,7 @@ function TradeManager.init(config, remotesTable, collectionMgr)
 				remotes.OpenGiftUI:FireClient(initiator, receiver.Name)
 				remotes.OpenGiftUI:FireClient(receiver, initiator.Name)
 			else
+				-- Declined logic
 				if remotes.NotifyPlayer then
 					remotes.NotifyPlayer:FireClient(initiator, receiver.Name .. " declined the trade.")
 				end
@@ -124,6 +140,7 @@ function TradeManager.init(config, remotesTable, collectionMgr)
 	
 	-- ── 3. EMERGENCY CLEANUP ──
 	Players.PlayerRemoving:Connect(function(player)
+		-- 1. Clean up active live trade sessions (Already have this)
 		local session = activeTrades[player.UserId]
 		if session then
 			local otherPlayer = (session.P1 == player) and session.P2 or session.P1
@@ -131,6 +148,23 @@ function TradeManager.init(config, remotesTable, collectionMgr)
 			activeTrades[session.P2.UserId] = nil
 			if otherPlayer and remotes.UpdateTrade then
 				remotes.UpdateTrade:FireClient(otherPlayer, "Cancel")
+			end
+		end
+
+		-- 2. 🧹 NEW: THE INVITATION PURGE
+		-- If someone has an invite window open FROM the person who left, close it now.
+		for _, receiver in pairs(Players:GetPlayers()) do
+			local gui = receiver:FindFirstChild("PlayerGui")
+			local requestUI = gui and gui:FindFirstChild("GiftRequest")
+			
+			if requestUI and requestUI:GetAttribute("SenderId") == player.UserId then
+				requestUI.Enabled = false
+				-- Clear the ID so a late click doesn't try to trigger anything
+				requestUI:SetAttribute("SenderId", nil) 
+				
+				if remotes.NotifyPlayer then
+					remotes.NotifyPlayer:FireClient(receiver, player.Name .. " left. Trade cancelled.", Color3.fromRGB(255, 100, 100))
+				end
 			end
 		end
 	end)
@@ -143,9 +177,20 @@ function TradeManager.getOfferData(player, offerIndexes)
 	if not bp then return data end
 	
 	for _, idx in pairs(offerIndexes) do
-		if bp[idx] then
-			-- Include the index so we know what to remove later!
-			table.insert(data, {Index = idx, Item = bp[idx]})
+		local item = bp[idx]
+		if item then
+			-- Ensure we capture ALL traits for the UI to display correctly
+			table.insert(data, {
+				Index = idx, 
+				Item = {
+					Name = item.Name,
+					Rarity = item.Rarity,
+					Level = item.Level or 1,
+					Mutation = item.Mutation or "None",
+					IsBig = item.IsBig or false,
+					IsShiny = item.IsShiny or false
+				}
+			})
 		end
 	end
 	return data
@@ -175,12 +220,12 @@ function TradeManager.executeTrade(session)
 		return
 	end
 	
-	-- 2. Execute Swap (Give items)
+	-- Execute Swap (Now with BIG and SHINY support!)
 	for _, data in pairs(p1OfferData) do
-		CollectionManager.addToBackpack(p2, data.Item.Name, data.Item.Rarity, data.Item.Level, data.Item.Mutation)
+		CollectionManager.addToBackpack(p2, data.Item.Name, data.Item.Rarity, data.Item.Level, data.Item.Mutation, data.Item.IsBig, data.Item.IsShiny)
 	end
 	for _, data in pairs(p2OfferData) do
-		CollectionManager.addToBackpack(p1, data.Item.Name, data.Item.Rarity, data.Item.Level, data.Item.Mutation)
+		CollectionManager.addToBackpack(p1, data.Item.Name, data.Item.Rarity, data.Item.Level, data.Item.Mutation, data.Item.IsBig, data.Item.IsShiny)
 	end
 	
 	-- 3. Remove Originals (Must be done in reverse order so indexes don't shift!)

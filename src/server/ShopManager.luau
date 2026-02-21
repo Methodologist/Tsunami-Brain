@@ -184,6 +184,12 @@ function ShopManager.sellAll(player: Player)
 	
 	-- 3. Calculate value from GameConfig
 	local price = GameConfig.SELL_VALUES[itemRarity] or 0
+
+	if heldTool:GetAttribute("IsBig") then price *= 2 end
+	if heldTool:GetAttribute("IsShiny") then price = math.floor(price * 1.5) end
+	if heldTool:GetAttribute("Mutation") and heldTool:GetAttribute("Mutation") ~= "None" then
+		price *= 2 -- Double price for Mutants!
+	end
 	
 	-- 4. Remove from data and game
 	if collectionMgr then

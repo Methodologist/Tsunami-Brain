@@ -87,9 +87,8 @@ GameConfig.SLOTS_PER_FLOOR = 10
 
 -- In-game money cost to unlock each floor (floor 1 is always free)
 GameConfig.FLOOR_COSTS = {
-    [1] = 0,
-    [2] = 50000,
-    [3] = 100000
+    [2] = 50000,  -- Cost to unlock Floor 2
+    [3] = 100000, -- Cost to unlock Floor 3
 }
 
 --------------------------------------------------------------------------------
