@@ -151,8 +151,8 @@ function ShopManager.connectSellPoint()
 	if not prompt then
 		prompt = Instance.new("ProximityPrompt")
 		prompt.Name                 = "SellPrompt"
-		prompt.ActionText           = "Sell All"
-		prompt.ObjectText           = "Sell Brainrots"
+		prompt.ActionText            = "Sell Held" -- 👈 Changed from "Sell All"
+        prompt.ObjectText            = "Quick Sell" -- 👈 Changed from "Sell Brainrots"
 		prompt.HoldDuration         = 0.5
 		prompt.MaxActivationDistance = 12
 		prompt.RequiresLineOfSight  = false
@@ -165,28 +165,46 @@ function ShopManager.connectSellPoint()
 end
 
 function ShopManager.sellAll(player: Player)
-	local bp = collectionMgr.getBackpack(player)
-	if not bp or #bp == 0 then
+	local char = player.Character
+	if not char then return end
+
+	-- 1. Find the tool currently being held (parented to the Character)
+	local heldTool = char:FindFirstChildWhichIsA("Tool")
+	
+	if not heldTool then
 		local n = ShopManager._remotes.NotifyPlayer
-		if n then n:FireClient(player, "Nothing to sell!") end
+		if n then n:FireClient(player, "⚠️ Equip an item to sell it!") end
 		return
 	end
 
-	local total = 0
-	for _, item in bp do 
-		total += GameConfig.SELL_VALUES[item.Rarity] or 0 
+	-- 2. Identify the item and its rarity
+	local itemName = heldTool.Name
+	-- We assume your CollectionManager tags tools with a "Rarity" attribute
+	local itemRarity = heldTool:GetAttribute("Rarity") or "Common"
+	
+	-- 3. Calculate value from GameConfig
+	local price = GameConfig.SELL_VALUES[itemRarity] or 0
+	
+	-- 4. Remove from data and game
+	if collectionMgr then
+		-- Remove from the player's backpack data table
+		collectionMgr.removeToolByName(player, itemName, itemRarity)
+		
+		-- Delete the physical tool
+		heldTool:Destroy()
+		
+		-- Add money and update UI
+		baseMgr.addMoney(player, price)
+		collectionMgr.sendBackpackUpdate(player)
+		
+		-- Success notification
+		local n = ShopManager._remotes.NotifyPlayer
+		if n then 
+			n:FireClient(player, "💰 Sold " .. itemName .. " for $" .. price .. "!") 
+		end
+		
+		print("💸 [ShopManager] " .. player.Name .. " sold equipped " .. itemName)
 	end
-
-	local count = #bp
-	for _, item in bp do 
-		collectionMgr.removeToolByName(player, item.Name, item.Rarity) 
-	end
-	table.clear(bp)
-	collectionMgr.sendBackpackUpdate(player)
-	baseMgr.addMoney(player, total)
-
-	local n = ShopManager._remotes.NotifyPlayer
-	if n then n:FireClient(player, "Sold " .. count .. " brainrot(s) for $" .. total .. "!") end
 end
 
 -- ── UI Shop Purchases (EXPONENTIAL DOUBLING) ──────────────────────────────────────────
@@ -227,8 +245,11 @@ function ShopManager.processUpgrade(player: Player, upgradeType: string)
 	local cost = 0
 	
 	for i = 0, (amount - 1) do
-		cost += baseCost * math.pow(2, currentLevel + i)
+		cost += baseCost * math.pow(1.25, currentLevel + i)
 	end
+	
+	-- 🧹 Clean up the decimals so the price is a whole number!
+	cost = math.floor(cost)
 	
 	print("💰 [ShopManager] Doubling Price: Charging $" .. cost .. " for Level " .. (currentLevel + 1) .. " to " .. (currentLevel + amount))
 

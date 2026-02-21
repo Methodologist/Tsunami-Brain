@@ -12,6 +12,9 @@ local VIPManager = require(game.ServerScriptService.Server.VIPManager)
 
 local Players           = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local MarketplaceService = game:GetService("MarketplaceService")
+
+local YOINK_PRODUCT_ID = 3541085654
 
 -- ── Shared config ──────────────────────────────────────────────────────────────
 local GameConfig = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("GameConfig"))
@@ -103,6 +106,31 @@ local function createNameTag(player: Player, char: Model)
 end
 -- ───────────────────────────────────────────────────────────────────────────────
 
+-- ── 🌀 YOINK DUPLICATOR PROMPT ──────────────────────────────────────────────
+local function applyYoinkPrompt(item, owner)
+	local handle = item:FindFirstChild("Handle") or item:FindFirstChildWhichIsA("BasePart")
+	if not handle then return end
+
+	local yoinkPrompt = Instance.new("ProximityPrompt")
+	yoinkPrompt.Name = "YoinkPrompt"
+	yoinkPrompt.ActionText = "Yoink Copy"
+	yoinkPrompt.ObjectText = item.Name .. " (10 Robux)"
+	yoinkPrompt.HoldDuration = 1.0
+	yoinkPrompt.Parent = handle
+
+	yoinkPrompt.Triggered:Connect(function(player)
+		if player == owner then
+			if remotes.NotifyPlayer then remotes.NotifyPlayer:FireClient(player, "You already own this!") end
+			return 
+		end
+		
+		-- Fire the remote we created in HUDClient
+		if remotes.PromptYoink then
+			remotes.PromptYoink:FireClient(player, item.Name)
+		end
+	end)
+end
+
 -- ── Server modules (children of this Script because of init.server.luau) ───────
 -- ... (Keep the rest of your script exactly the same from here down!)
 
@@ -113,6 +141,7 @@ local UpgradeHandler    = require(script:WaitForChild("UpgradeHandler"))
 local ShopManager       = require(script:WaitForChild("ShopManager"))
 local VIPManager        = require(script:WaitForChild("VIPManager"))
 local EngagementManager = require(script:WaitForChild("EngagementManager"))
+local TradeManager = require(script:WaitForChild("TradeManager"))
 
 -- ── Init modules (order matters: dependencies first) ───────────────────────────
 CollectionManager.init(GameConfig, remotes, BaseManager)
@@ -121,6 +150,7 @@ UpgradeHandler.init(GameConfig, remotes, BaseManager)
 ShopManager.init(GameConfig, remotes, BaseManager, CollectionManager)
 VIPManager.init(GameConfig, remotes, ShopManager)
 EngagementManager.init(GameConfig)
+TradeManager.init(GameConfig, remotes, CollectionManager)
 
 -- Connect slot prompts AFTER all modules are initialised
 BaseManager.connectSlotPrompts()
@@ -222,51 +252,76 @@ end)
 local pendingRequests = {} 
 
 
--- ── 🤝 TRUE TRADE BRAIN ───────────────────────────
-
--- ── 🤝 TRUE TRADE BRAIN ───────────────────────────
-
 -- 1. THE RESPONSE (Accepting the Trade Request)
-if remotes.HandleGiftResponse then
-	remotes.HandleGiftResponse.OnServerEvent:Connect(function(player, accepted)
-		local initiator = pendingTradeRequests[player.UserId]
-		pendingTradeRequests[player.UserId] = nil
-		if not initiator then return end
+-- Check for both possible names to be 100% safe
+local respondRemote = remotes.RespondToGift or remotes.HandleGiftResponse
+
+if respondRemote then
+	respondRemote.OnServerEvent:Connect(function(receiver, senderId, accepted)
+		-- Verify the initiator exists
+		local initiator = pendingTradeRequests[receiver.UserId]
+		pendingTradeRequests[receiver.UserId] = nil
+		
+		-- Fallback if the table was cleared but ID was sent
+		if not initiator then
+			initiator = Players:GetPlayerByUserId(senderId)
+		end
+		
+		if not initiator then 
+			warn("⚠️ [Server] Trade initiator not found!")
+			return 
+		end
 		
 		if accepted then
-			-- Open the inventory picker for BOTH players!
-			remotes.OpenGiftUI:FireClient(initiator, player)
-			remotes.OpenGiftUI:FireClient(player, initiator)
+			print("✅ [Server] Trade accepted! Opening UIs for both players.")
+			
+			-- Make sure the OpenGiftUI remote actually exists before firing!
+			if remotes.OpenGiftUI then
+				remotes.OpenGiftUI:FireClient(initiator, receiver)
+				remotes.OpenGiftUI:FireClient(receiver, initiator)
+			else
+				warn("❌ [Server] OpenGiftUI Remote is missing!")
+			end
 			
 			-- Create a Live Trade Session
 			local session = {
 				PlayerA = initiator, ItemA = nil, ReadyA = false,
-				PlayerB = player,    ItemB = nil, ReadyB = false
+				PlayerB = receiver,  ItemB = nil, ReadyB = false
 			}
 			activeTrades[initiator.UserId] = session
-			activeTrades[player.UserId] = session
+			activeTrades[receiver.UserId] = session
 		else
-			remotes.NotifyPlayer:FireClient(initiator, player.Name .. " declined the trade.")
+			print("❌ [Server] Trade declined.")
+			if remotes.NotifyPlayer then
+				remotes.NotifyPlayer:FireClient(initiator, receiver.Name .. " declined the trade.")
+			end
 		end
 	end)
+else
+	warn("🚨 [Server] CRITICAL: RespondToGift RemoteEvent is missing from GameConfig.REMOTES!")
 end
 
+-- 2. LOCK IN & SWAP (Both players pick their items)
 -- 2. LOCK IN & SWAP (Both players pick their items)
 if remotes.SendGift then
 	remotes.SendGift.OnServerEvent:Connect(function(player, targetPlayer, itemIndex)
 		local session = activeTrades[player.UserId]
 		if not session then return end
 		
+		-- ── FIX 1: Convert itemIndex to a number just in case ──
+		local idx = tonumber(itemIndex)
+		if not idx then return end
+
 		local bp = CollectionManager.getBackpack(player)
-		if not bp or not bp[itemIndex] then return end
+		if not bp or not bp[idx] then return end
 		
 		-- Lock in the item
 		if session.PlayerA == player then
-			session.ItemA = itemIndex
+			session.ItemA = idx
 			session.ReadyA = true
 			remotes.NotifyPlayer:FireClient(session.PlayerB, player.Name .. " locked in an item!")
 		elseif session.PlayerB == player then
-			session.ItemB = itemIndex
+			session.ItemB = idx
 			session.ReadyB = true
 			remotes.NotifyPlayer:FireClient(session.PlayerA, player.Name .. " locked in an item!")
 		end
@@ -284,16 +339,27 @@ if remotes.SendGift then
 			local itemB = bpB[session.ItemB]
 			
 			if itemA and itemB then
-				if CollectionManager.addToBackpack(pB, itemA.Name, itemA.Rarity, itemA.Level) and
-				   CollectionManager.addToBackpack(pA, itemB.Name, itemB.Rarity, itemB.Level) then
-					
+				-- ── FIX 2: Explicitly pass the Mutation parameter to addToBackpack ──
+				local mutA = itemA.Mutation or "None"
+				local mutB = itemB.Mutation or "None"
+
+				local addedToB = CollectionManager.addToBackpack(pB, itemA.Name, itemA.Rarity, itemA.Level, mutA)
+				local addedToA = CollectionManager.addToBackpack(pA, itemB.Name, itemB.Rarity, itemB.Level, mutB)
+				
+				if addedToB and addedToA then
+					-- Successfully added to both, now remove the originals
 					CollectionManager.removeFromBackpack(pA, session.ItemA)
 					CollectionManager.removeFromBackpack(pB, session.ItemB)
 					
 					remotes.NotifyPlayer:FireClient(pA, "Trade Successful!")
 					remotes.NotifyPlayer:FireClient(pB, "Trade Successful!")
+				else
+					-- If someone's backpack was full, refund the trade (don't delete items)
+					remotes.NotifyPlayer:FireClient(pA, "Trade Failed: Backpack full!")
+					remotes.NotifyPlayer:FireClient(pB, "Trade Failed: Backpack full!")
 				end
 			end
+			-- End the session
 			activeTrades[pA.UserId] = nil
 			activeTrades[pB.UserId] = nil
 		end
@@ -318,5 +384,41 @@ game:BindToClose(function()
 		BaseManager.saveData(player)
 	end
 end)
+
+-- ── 💸 THE CASHIER (ProcessReceipt) ──────────────────────────────────────────
+MarketplaceService.ProcessReceipt = function(receiptInfo)
+	local player = game.Players:GetPlayerByUserId(receiptInfo.PlayerId)
+	if not player then return Enum.ProductPurchaseDecision.NotProcessedYet end
+	
+	-- 🌀 Handle Yoink Purchase
+	if receiptInfo.ProductId == YOINK_PRODUCT_ID then
+		local itemName = player:GetAttribute("PendingYoink")
+		if itemName then
+			-- Ask CollectionManager to give the item (since it handles backpacks)
+			if CollectionManager.addToBackpack then
+				-- We assume a default Level 1 for yoinked items
+				CollectionManager.addToBackpack(player, itemName, "Common", 1)
+				
+				if remotes.NotifyPlayer then
+					remotes.NotifyPlayer:FireClient(player, "🌀 Successfully Yoinked " .. itemName .. "!")
+				end
+				return Enum.ProductPurchaseDecision.PurchaseGranted
+			end
+		end
+	end
+
+	-- 🏃 Handle Speed Purchases (Add your Speed IDs here too!)
+	local speedMap = {
+		[3541076890] = 1,
+		[3541077011] = 5,
+		[3541077007] = 10,
+	}
+	if speedMap[receiptInfo.ProductId] then
+		ShopManager.applySpeed(player, speedMap[receiptInfo.ProductId])
+		return Enum.ProductPurchaseDecision.PurchaseGranted
+	end
+
+	return Enum.ProductPurchaseDecision.NotProcessedYet
+end
 
 print("[HallwayTsunami] Server loaded – all modules initialised.")

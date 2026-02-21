@@ -80,7 +80,7 @@ local function getOrCreateContainer(): Folder
 end
 
 -- ── Tool creation ─────────────────────────────────────────────────────────────────
-local function giveToolToPlayer(player: Player, itemName: string, rarity: string, explicitLevel: number)
+local function giveToolToPlayer(player: Player, itemName: string, rarity: string, explicitLevel: number, mutation: string)
 	local robloxBP = player:FindFirstChild("Backpack")
 	if not robloxBP then return end
 
@@ -153,10 +153,19 @@ local function giveToolToPlayer(player: Player, itemName: string, rarity: string
 	tool:SetAttribute("BrainrotName", itemName)
 	
 	-- FIX: Use the exact level passed to the function
+	-- FIX: Use the exact level passed to the function
 	local savedLevel = explicitLevel or 1
 	tool:SetAttribute("Level", savedLevel)
+	tool:SetAttribute("Mutation", mutation or "None")
 
-	-- 📛 UPDATE THE TOOL'S OVERHEAD UI
+	local BrainrotData = require(game.ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+
+	-- ✨ 1. APPLY VISUAL MUTATION TO THE PHYSICAL EQUIPPED TOOL!
+	if mutation and mutation ~= "None" and BrainrotData.MutationApplyFunctions[mutation] then
+		BrainrotData.MutationApplyFunctions[mutation](tool)
+	end
+
+	-- 📛 2. UPDATE THE TOOL'S OVERHEAD UI
 	local statsGui = tool:FindFirstChild("StatsGui", true)
 	if statsGui then
 		statsGui.Enabled = true
@@ -165,11 +174,20 @@ local function giveToolToPlayer(player: Player, itemName: string, rarity: string
 		
 		local frame = statsGui:FindFirstChild("Frame")
 		if frame then
-			local BrainrotData = require(game.ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
-			local baseRate = BrainrotData.GetRate(itemName, "None") or 0
+			-- Use the mutation so the tool shows the massive jackpot numbers!
+			local baseRate = BrainrotData.GetRate(itemName, mutation or "None") or 0
 			local income = math.floor(baseRate * savedLevel)
 			
-			if frame:FindFirstChild("BrainrotName") then frame.BrainrotName.Text = itemName end
+			if frame:FindFirstChild("BrainrotName") then 
+				local mutTag = (mutation and mutation ~= "None") and ("[" .. string.upper(mutation) .. "] ") or ""
+				frame.BrainrotName.Text = mutTag .. itemName 
+				
+				-- 🎨 Color the text!
+				if mutation and mutation ~= "None" and BrainrotData.MutationColors[mutation] then
+					frame.BrainrotName.TextColor3 = BrainrotData.MutationColors[mutation]
+				end
+			end
+			
 			if frame:FindFirstChild("Class") then frame.Class.Text = rarity:upper() end
 			if frame:FindFirstChild("Level") then frame.Level.Text = "Lv." .. savedLevel end
 			if frame:FindFirstChild("Rate") then frame.Rate.Text = "$" .. income .. "/s" end
@@ -425,7 +443,7 @@ function CollectionManager.initPlayer(player: Player)
 	playerCarried[player]   = {}
 end
 
--- [NEW] This function fixes the missing items on relog
+-- [FIXED] This function now correctly restores mutations on relog
 function CollectionManager.rebuildPhysicalBackpack(player: Player)
 	local bp = playerBackpacks[player]
 	if not bp then return end
@@ -436,12 +454,13 @@ function CollectionManager.rebuildPhysicalBackpack(player: Player)
 	-- 2. Loop through saved data and spawn the physical tools
 	for _, item in pairs(bp) do
 		if item.Name and item.Rarity then
-			giveToolToPlayer(player, item.Name, item.Rarity, item.Level or 1)
+			-- 🛠️ We now pass the saved Mutation string!
+			giveToolToPlayer(player, item.Name, item.Rarity, item.Level or 1, item.Mutation or "None")
 		end
 	end
 	
 	CollectionManager.sendBackpackUpdate(player)
-	print("🎒 [CollectionManager] Restored " .. #bp .. " items to " .. player.Name .. "'s bar.")
+	print("🎒 [CollectionManager] Restored " .. #bp .. " items (with mutations) to " .. player.Name .. "'s bar.")
 end
 
 function CollectionManager.clearPlayer(player: Player)
@@ -480,14 +499,37 @@ function CollectionManager.addToBackpack(player, name, rarity, level, mutation)
 		Name = name,
 		Rarity = rarity,
 		Level = level or 1,
-		Mutation = mutation or "None" -- 💾 Save to base!
+		Mutation = mutation or "None"
 	})
 	
-	-- Actually give the physical tool
-	giveToolToPlayer(player, name, rarity, level)
+	-- 1. Give the physical tool
+	giveToolToPlayer(player, name, rarity, level, mutation)
+
+	-- 2. 🧬 COLLECTION LOG DISCOVERY LOGIC (Must be BEFORE the return!)
+	local pd = baseMgr and baseMgr.getData(player)
+	if pd then
+		pd.OtherData.CollectionLog = pd.OtherData.CollectionLog or {}
+		
+		if not pd.OtherData.CollectionLog[name] then
+			pd.OtherData.CollectionLog[name] = true
+			
+			local discoveredString = ""
+			for discName, _ in pairs(pd.OtherData.CollectionLog) do
+				discoveredString = discoveredString .. discName .. ","
+			end
+			player:SetAttribute("DiscoveredItems", discoveredString)
+			
+			local remotes = ReplicatedStorage:FindFirstChild("Remotes")
+			local notify = remotes and remotes:FindFirstChild("NotifyPlayer")
+			if notify then
+				notify:FireClient(player, "📖 NEW DISCOVERY: " .. name, Color3.fromRGB(255, 215, 0), 5)
+			end
+		end
+	end
 	
+	-- 3. Finalize and exit
 	CollectionManager.sendBackpackUpdate(player)
-	return true
+	return true -- ✅ Now it returns at the very end.
 end
 
 function CollectionManager.removeFromBackpack(player: Player, index: number)
@@ -518,7 +560,8 @@ function CollectionManager.removeHighestRarity(player: Player): ({ Name: string,
 	local returnItem = {
 		Name = item.Name,
 		Rarity = item.Rarity,
-		Level = item.Level or 1
+		Level = item.Level or 1,
+		Mutation = item.Mutation or "None" -- ✨ Pass the mutation!
 	}
 
 	removeToolFromPlayer(player, item.Name, item.Rarity)
@@ -801,9 +844,9 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 			end
 			
 			if frame:FindFirstChild("Rate") then
-				local baseRate = require(ReplicatedStorage.Data.BrainrotData).GetRate(templateName, "None")
-				local income = math.floor(math.max(1, baseRate * 0.1)) 
-				frame.Rate.Text = "$" .. income .. "/s"
+				-- 💰 Gets the REAL rate, and applies the mutation multiplier!
+				local baseRate = require(ReplicatedStorage.Data.BrainrotData).GetRate(templateName, chosenMutation)
+				frame.Rate.Text = "$" .. math.floor(baseRate) .. "/s"
 				frame.Rate.Visible = true
 			end
 
@@ -839,7 +882,7 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 	prompt.ActionText = "Pick Up"
 	
 	local mutTag = (chosenMutation and chosenMutation ~= "None") and ("[" .. string.upper(chosenMutation) .. "] ") or ""
-	prompt.ObjectText = mutTag .. templateName .. " (Divine)"
+	prompt.ObjectText = mutTag .. templateName .. " (" .. rarity .. ")"
 	prompt.HoldDuration = 1
 	prompt.MaxActivationDistance = 10
 	prompt.RequiresLineOfSight = false
@@ -978,6 +1021,7 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 
 	local prompt = Instance.new("ProximityPrompt")
 	prompt.ActionText = "Pick Up"
+	
 	local mutTag = (chosenMutation and chosenMutation ~= "None") and ("[" .. string.upper(chosenMutation) .. "] ") or ""
 	prompt.ObjectText = mutTag .. templateName .. " (Divine)"
 
@@ -1108,7 +1152,7 @@ function CollectionManager.getTemplate(rarity: string, name: string): Instance?
 	return nil
 end
 
--- Function to spawn the item at a specific spot (not a random floor part)
+-- Function to spawn the item at a specific spot (Updated for Mutations)
 function CollectionManager.spawnDroppedItem(rarity: string, templateName: string, pos: Vector3, mutation: string)
 	local template = CollectionManager.getTemplate(rarity, templateName)
 	if not template then return end
@@ -1116,76 +1160,78 @@ function CollectionManager.spawnDroppedItem(rarity: string, templateName: string
 	local clone = template:Clone()
 	clone.Name = "Dropped_" .. rarity .. "_" .. templateName
 	
+	-- 1. Position & Physical Setup
 	if clone:IsA("Model") then 
 		clone:PivotTo(CFrame.new(pos)) 
 	else 
 		clone.CFrame = CFrame.new(pos) 
 	end
 
-	local innerModel = clone:FindFirstChildWhichIsA("Model") or clone
-
-	-- ✨ NEW: Apply mutation visuals to the dropped item!
-	local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
-	if mutation and BrainrotData.MutationApplyFunctions[mutation] then
-		BrainrotData.MutationApplyFunctions[mutation](clone)
-	end
-	
-	-- 💾 Save it to the physical model so the next person picks up the mutation
-	clone:SetAttribute("Mutation", mutation or "None")
-
-	-- ✅ FIX 1: GHOST PHYSICS
-	-- Changed CanCollide to false so you don't trip over the item
+	-- 2. 🛡️ HITBOX & INTERACTION FIX
 	for _, p in clone:GetDescendants() do
 		if p:IsA("BasePart") then
 			p.Anchored = true
-			p.CanCollide = false 
-			p.CanTouch = true
-			p.CanQuery = true
+			p.CanCollide = false
+			p.CanTouch = true -- Required for mouse/touch detection
+			p.CanQuery = true -- Required for proximity prompts
 		end
 	end
 
-	local promptParent = clone:FindFirstChild("Root") or innerModel:FindFirstChild("Root") or (clone:IsA("BasePart") and clone)
-	
+	-- 3. ✨ APPLY MUTATION (Physical Visuals)
+	local BrainrotData = require(ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+	if mutation and mutation ~= "None" and BrainrotData.MutationApplyFunctions[mutation] then
+		BrainrotData.MutationApplyFunctions[mutation](clone)
+	end
+	clone:SetAttribute("Mutation", mutation or "None")
+
+	-- 4. 📛 UPDATE OVERHEAD UI (StatsGui)
+	local innerModel = clone:FindFirstChildWhichIsA("Model") or clone
+	local extents = innerModel:FindFirstChild("ModelExtents")
+	if extents and extents:FindFirstChild("StatsGui") then
+		local frame = extents.StatsGui:FindFirstChild("Frame")
+		if frame then
+			local mutTag = (mutation and mutation ~= "None") and ("[" .. string.upper(mutation) .. "] ") or ""
+			
+			-- Update Name Tag
+			if frame:FindFirstChild("BrainrotName") then
+				frame.BrainrotName.Text = mutTag .. templateName
+				if mutation ~= "None" and BrainrotData.MutationColors[mutation] then
+					frame.BrainrotName.TextColor3 = BrainrotData.MutationColors[mutation]
+				end
+			end
+			
+			-- Update Rate ($/s) to show the variant's boosted value
+			if frame:FindFirstChild("Rate") then
+				local rate = BrainrotData.GetRate(templateName, mutation)
+				frame.Rate.Text = "$" .. math.floor(rate) .. "/s"
+			end
+			
+			extents.StatsGui.Enabled = true
+		end
+	end
+
+	-- 5. 🎯 PROMPT SETUP
+	local promptParent = clone:FindFirstChild("Root") 
+		or clone:FindFirstChild("Handle") 
+		or (clone:IsA("BasePart") and clone)
+		or clone:FindFirstChildWhichIsA("BasePart", true)
+
 	if promptParent then
-		-- ✅ FIX 2: THE "PICK UP" PROMPT
 		local prompt = Instance.new("ProximityPrompt")
 		prompt.ActionText = "Pick Up"
+		
 		local mutTag = (mutation and mutation ~= "None") and ("[" .. string.upper(mutation) .. "] ") or ""
 		prompt.ObjectText = mutTag .. templateName .. " (" .. rarity .. ")"
-		prompt.HoldDuration = 1
-		prompt.MaxActivationDistance = 10
+		
+		prompt.HoldDuration = 0.5
+		prompt.MaxActivationDistance = 12
 		prompt.RequiresLineOfSight = false
 		prompt.Parent = promptParent
-		
-		-- ✅ FIX 3: THE TICKING TIMER
-		local timerGui = promptParent:FindFirstChild("TimerGui")
-		local timeLabel = timerGui and timerGui:FindFirstChild("TimeLeft") and timerGui.TimeLeft:FindFirstChild("TimeLeft")
-		if timerGui then timerGui.Enabled = true end
 
-		local duration = 60
-		local startTime = os.time()
-
-		-- This thread makes the numbers actually count down on the screen
-		task.spawn(function()
-			while clone and clone.Parent do
-				local remaining = duration - (os.time() - startTime)
-				if remaining <= 0 then break end
-				
-				if timeLabel then
-					timeLabel.Text = tostring(remaining) .. "s"
-					-- Turn text red when time is running out
-					if remaining <= 10 then timeLabel.TextColor3 = Color3.new(1, 0, 0) end
-				end
-				task.wait(1)
-			end
-		end)
-
-		-- ✅ FIX 4: SMART PICKUP
 		prompt.Triggered:Connect(function(player)
 			if CollectionManager.addToCarried(player, templateName, rarity, template, clone:GetAttribute("Mutation")) then
 				clone:Destroy()
 			else
-				-- Let them know if they are still at max capacity
 				local n = CollectionManager._remotes.NotifyPlayer
 				if n then n:FireClient(player, "Hands full!") end
 			end
@@ -1194,6 +1240,7 @@ function CollectionManager.spawnDroppedItem(rarity: string, templateName: string
 
 	clone.Parent = getOrCreateContainer()
 	
+	-- Cleanup after 60 seconds
 	task.delay(60, function()
 		if clone and clone.Parent then clone:Destroy() end
 	end)

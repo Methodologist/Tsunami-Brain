@@ -14,8 +14,8 @@ local wallParts: { BasePart } = {}
 local isVIP      = false
 
 local function refreshVIPStatus()
-	isVIP = (player.MembershipType == Enum.MembershipType.Premium)
-		or  (player:GetAttribute("VIP") == true)
+    isVIP = (player.MembershipType == Enum.MembershipType.Premium)
+        or (player:GetAttribute("IsVIP") == true) -- 💎 Changed "VIP" to "IsVIP"
 end
 
 local function collectWalls()
@@ -40,7 +40,7 @@ function VIPClient.init()
 	refreshVIPStatus()
 	collectWalls()
 
-	player:GetAttributeChangedSignal("VIP"):Connect(refreshVIPStatus)
+	player:GetAttributeChangedSignal("IsVIP"):Connect(refreshVIPStatus) -- 💎 Changed "VIP" to "IsVIP"
 
 	RunService.Heartbeat:Connect(function()
 		for _, wall in wallParts do

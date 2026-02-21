@@ -37,12 +37,15 @@ local function setupWalls()
 	end
 end
 
--- ── 3. Handle Players ──────────────────────────────────────────────────────────
 function VIPManager.checkVIP(player: Player)
-	local isVIP = false
+	local isVIP = player:GetAttribute("IsVIP") == true
 
-	if player.MembershipType == Enum.MembershipType.Premium then isVIP = true end
+	-- 1. Check Premium
+	if player.MembershipType == Enum.MembershipType.Premium then 
+		isVIP = true 
+	end
 	
+	-- 2. Check GamePass (Only if they aren't already VIP)
 	if not isVIP then
 		local success, hasPass = pcall(function()
 			return MarketplaceService:UserOwnsGamePassAsync(player.UserId, VIP_GAMEPASS_ID)
@@ -50,9 +53,17 @@ function VIPManager.checkVIP(player: Player)
 		if success and hasPass then isVIP = true end
 	end
 
+	-- 🛡️ 3. RACE CONDITION FIX: 
+	-- BaseManager might have granted them the Free Promo while we were waiting for the GamePass check! 
+	-- We must re-check the attribute right now to be 100% sure.
+	if player:GetAttribute("IsVIP") == true then
+		isVIP = true
+	end
+
+	-- 4. Set the final approved status
 	player:SetAttribute("IsVIP", isVIP)
 	
-	-- Give them the "VIP_Players" physics group if they own it
+	-- 5. Give them the "VIP_Players" physics group
 	if player.Character then
 		for _, part in player.Character:GetDescendants() do
 			if part:IsA("BasePart") then
@@ -68,13 +79,12 @@ function VIPManager.checkVIP(player: Player)
 			local crownTemplate = game.ServerStorage:FindFirstChild("VIPCrown")
 			if crownTemplate then
 				local crown = crownTemplate:Clone()
-				crown.Name = "VIPCrown" -- So we don't add 100 crowns
+				crown.Name = "VIPCrown"
 				crown.Adornee = head
 				crown.Parent = head
 			end
 		end
 	end
-	-- 👑 CROWN LOGIC ENDS HERE ────
 end
 
 -- ── Init ───────────────────────────────────────────────────────────────────────
@@ -92,6 +102,13 @@ function VIPManager.init(config, remotes, shopMgr)
 			VIPManager.checkVIP(player)
 		end)
 		VIPManager.checkVIP(player)
+
+		-- 🛡️ SAFETY NET: Listen for BaseManager's delayed attribute change!
+		player:GetAttributeChangedSignal("IsVIP"):Connect(function()
+			if player:GetAttribute("IsVIP") == true then
+				VIPManager.checkVIP(player)
+			end
+		end)
 	end)
 
 	MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(player, passId, wasPurchased)
