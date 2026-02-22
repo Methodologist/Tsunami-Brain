@@ -16,6 +16,7 @@ local playerCarried:   { [Player]: { { Name: string, Rarity: string } } } = {}
 local carriedVisuals:  { [Player]: Instance? } = {}
 local playerTools:     { [Player]: { Tool } } = {} 
 local templates:       { [string]: { { Template: Instance, Name: string } } } = {}
+local hasSoldThisSession: { [Player]: boolean } = {}
 
 -- ── Template loading ───────────────────────────────────────────────────────────
 local function loadTemplates()
@@ -62,7 +63,7 @@ local function randomPointOnPart(part: BasePart): Vector3
 	return (cf * CFrame.new(rx, size.Y / 2 + 2, rz)).Position
 end
 
-local function pickRandomTemplate(rarity: string): (Instance?, string?)
+function CollectionManager.pickRandomTemplate(rarity: string): (Instance?, string?)
 	local pool = templates[rarity]
 	if not pool or #pool == 0 then return nil, nil end
 	local entry = pool[math.random(1, #pool)]
@@ -98,6 +99,63 @@ local function applyExtraTraits(targetClone)
 		local p = targetClone:FindFirstChild("Handle") or targetClone.PrimaryPart or targetClone:FindFirstChildWhichIsA("BasePart", true)
 		if p then sparkles.Parent = p end
 	end
+end
+
+local function attachDynamicTimer(parentPart, duration)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "DynamicDespawnTimer"
+	billboard.Adornee = parentPart
+	billboard.Size = UDim2.new(0, 100, 0, 30)
+	billboard.StudsOffset = Vector3.new(0, 15, 0) -- Pushed up to float above the StatsGui
+	billboard.MaxDistance = 40 -- Hides from far away so it doesn't clutter the screen
+	billboard.AlwaysOnTop = true
+	billboard.ResetOnSpawn = false
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(1, 0, 1, 0)
+	label.BackgroundTransparency = 1
+	label.TextColor3 = Color3.fromRGB(255, 255, 255)
+	label.TextStrokeTransparency = 0.2
+	label.Font = Enum.Font.GothamBold
+	label.TextScaled = true
+	label.Text = tostring(duration) .. "s"
+	label.Parent = billboard
+
+	billboard.Parent = parentPart
+	return label
+end
+
+local function calculateOneInX(rarity, mutation, isBig, isShiny)
+	-- 🛡️ DEFENSIVE CHECK: Use a local variable to ensure we have the config
+	local config = GameConfig 
+	
+	-- 🔍 FALLBACK DATA: If config is missing, use your standard rates to prevent crashing
+	local rarityChances = (config and config.RarityDropChances) or {
+		Common = 0.35, Uncommon = 0.25, Rare = 0.15, Epic = 0.10, 
+		Legendary = 0.07, Mythical = 0.04, Cosmic = 0.03, Secret = 0.01, Divine = 0.001
+	}
+
+	local BrainrotData = require(game.ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+	local mutationChances = (BrainrotData and BrainrotData.MutationDropChances) or { None = 0.50 }
+
+	-- 1. Get Base Rarity Chance (Look up 'Common', 'Uncommon', etc.)
+	local rarityProb = rarityChances[rarity] or 0.35
+	if rarityProb <= 0 then rarityProb = 0.0001 end -- Divine safety (1 in 10,000)
+
+	-- 2. Get Mutation Chance
+	local mutationProb = mutationChances[mutation] or 0.50
+	
+	-- 3. Trait Chances
+	local bigProb = isBig and 0.25 or 1.0
+	local shinyProb = isShiny and 0.10 or 1.0
+	
+	-- 4. Calculate Final Probability
+	local totalProb = rarityProb * mutationProb * bigProb * shinyProb
+	
+	-- Prevent division by zero errors
+	if totalProb <= 0 then return 1 end
+	
+	return math.floor(1 / totalProb)
 end
 
 -- ── Tool creation ─────────────────────────────────────────────────────────────────
@@ -493,7 +551,7 @@ function CollectionManager.init(config, remotes, baseManager)
 	loadTemplates()
 	CollectionManager.connectSafezone()
 
-	-- ── NEW: Listen for the Client's "Force Refresh" request ──
+	-- ── Listen for the Client's "Force Refresh" request ──
 	if remotes.UpdateCarried then
 		remotes.UpdateCarried.OnServerEvent:Connect(function(player)
 			-- The client just asked "What are my stats?"
@@ -507,6 +565,26 @@ function CollectionManager.init(config, remotes, baseManager)
 			CollectionManager.dropLastCarried(player)
 		end)
 	end
+
+	-- 🛡️ THE FAIL-SAFE SYNC LOOP 
+	-- This ensures the UI attributes ALWAYS match the database, no matter what!
+	task.spawn(function()
+		while task.wait(3) do
+			for _, p in pairs(game:GetService("Players"):GetPlayers()) do
+				local pd = baseMgr and baseMgr.getData(p)
+				if pd and pd.OtherData then
+					local savedValue = pd.OtherData.RarestFindRarity or 0
+					local savedName = pd.OtherData.RarestFindName or "None Yet"
+					
+					-- If the player's attribute doesn't match the database, force a sync!
+					if p:GetAttribute("RarestFindValue") ~= savedValue then
+						p:SetAttribute("RarestFindName", savedName)
+						p:SetAttribute("RarestFindValue", savedValue)
+					end
+				end
+			end
+		end
+	end)
 end
 
 function CollectionManager.initPlayer(player: Player)
@@ -537,22 +615,64 @@ end
 function CollectionManager.clearPlayer(player: Player)
 	removeCarriedVisual(player)
 	clearAllTools(player)
-	playerBackpacks[player]  = nil
-	playerCarried[player]    = nil
+	
+	-- 🛡️ We no longer set playerBackpacks or playerCarried to nil here.
+	-- This allows BaseManager.saveData to actually find the items to save them.
+	
 	carriedVisuals[player]   = nil
 	playerTools[player]      = nil
 	depositCooldowns[player] = nil
 end
 
+-- 🎯 THE DATA WIPE: Call this when selling to ensure items don't return on relog
 function CollectionManager.clearBackpack(player: Player)
-	CollectionManager.clearPlayer(player)
+	local bp = playerBackpacks[player]
+	if bp then
+		local savedBat = nil
+		for _, item in ipairs(bp) do
+			if item.Name == "Basic Bat" then
+				savedBat = item
+				break
+			end
+		end
+
+		table.clear(bp) -- 🧹 Clear everything locally
+
+		if savedBat then
+			table.insert(bp, savedBat) -- 🛡️ Only the Bat remains
+		end
+	end
+	
+	clearAllTools(player)
+	CollectionManager.rebuildPhysicalBackpack(player) 
+	CollectionManager.sendBackpackUpdate(player)
+	
+	-- 💾 CRITICAL: Immediately update the BaseManager's data table
+	local pd = CollectionManager._baseMgr.getData(player)
+	if pd then
+		pd.Brainrots.BrainrotTools = table.clone(playerBackpacks[player])
+	end
 end
 
 function CollectionManager.getBackpack(player: Player) return playerBackpacks[player] end
 
--- [UPDATED] setBackpack now triggers the physical rebuild automatically
+-- [UPDATED] setBackpack now syncs your high score to the UI when you join
 function CollectionManager.setBackpack(player: Player, bp) 
 	playerBackpacks[player] = bp 
+	
+	-- 🎯 THE HANDSHAKE: Tell the UI what your saved record is!
+	if baseMgr then
+		local pd = baseMgr.getData(player)
+		if pd and pd.OtherData then
+			local bestName = pd.OtherData.RarestFindName or "None Yet"
+			local bestValue = pd.OtherData.RarestFindRarity or 0
+			
+			-- This sends the saved data to your HUD instantly
+			player:SetAttribute("RarestFindName", bestName)
+			player:SetAttribute("RarestFindValue", bestValue)
+		end
+	end
+	
 	task.defer(function()
 		CollectionManager.rebuildPhysicalBackpack(player)
 	end)
@@ -604,6 +724,25 @@ function CollectionManager.addToBackpack(player, name, rarity, level, mutation, 
 				notify:FireClient(player, "📖 NEW DISCOVERY: " .. displayName, Color3.fromRGB(255, 215, 0), 5)
 			end
 		end
+	end
+
+	local pd = baseMgr and baseMgr.getData(player)
+    if pd then
+        local currentRollRarity = calculateOneInX(rarity, mutation, isBig, isShiny)
+        pd.OtherData.RarestFindRarity = pd.OtherData.RarestFindRarity or 0
+        
+        if currentRollRarity > pd.OtherData.RarestFindRarity then
+            local shinyTag = isShiny and "✨ " or ""
+            local bigTag = isBig and "BIG " or ""
+            local mutTag = (mutation and mutation ~= "None") and (mutation .. " ") or ""
+            
+            pd.OtherData.RarestFindRarity = currentRollRarity
+            pd.OtherData.RarestFindName = shinyTag .. bigTag .. mutTag .. name
+            
+            -- Save to an attribute so the UI can see it instantly
+            player:SetAttribute("RarestFindName", pd.OtherData.RarestFindName)
+            player:SetAttribute("RarestFindValue", currentRollRarity)
+        end
 	end
 	
 	-- 3. Finalize and exit
@@ -685,6 +824,7 @@ function CollectionManager.removeToolByName(player: Player, itemName: string, ra
 end
 
 -- [UPDATED] Uses the correct baseMgr check for capacity
+-- [UPDATED] Uses the correct baseMgr check for capacity
 -- ⚠️ Notice the new 'mutation' parameter at the end!
 function CollectionManager.addToCarried(player: Player, name: string, rarity: string, templateObj: Instance, mutation: string, isBig: boolean, isShiny: boolean): boolean
 	local carried = playerCarried[player]
@@ -713,6 +853,21 @@ function CollectionManager.addToCarried(player: Player, name: string, rarity: st
 	attachCarriedVisual(player, templateObj, name, rarity, mutation, isBig, isShiny)
 	
 	CollectionManager.sendCarriedUpdate(player)
+
+	-- 🎵 NEW: SATISFYING PICKUP SOUND
+	local char = player.Character
+	local head = char and char:FindFirstChild("Head")
+	if head then
+		local sfx = Instance.new("Sound")
+		-- A crisp, satisfying "Pop!" sound (Feel free to change the ID if you find a better one!)
+		sfx.SoundId = "rbxassetid://136993031050456" 
+		sfx.Volume = 1.5
+		sfx.RollOffMaxDistance = 100 -- Ensures players across the map don't hear your pops
+		sfx.Parent = head
+		sfx:Play()
+		game:GetService("Debris"):AddItem(sfx, 2)
+	end
+
 	return true
 end
 
@@ -749,7 +904,6 @@ function CollectionManager.depositCarried(player: Player)
 
 	local count = 0
 	for _, item in carried do
-		-- ⚠️ Notice we added 'item.Mutation' to the very end of this line!
 		if CollectionManager.addToBackpack(player, item.Name, item.Rarity, 1, item.Mutation, item.IsBig, item.IsShiny) then
 			count += 1
 		end
@@ -763,6 +917,59 @@ function CollectionManager.depositCarried(player: Player)
 	if n then 
 		if count > 0 then
 			n:FireClient(player, "Deposited " .. count .. " brainrot(s) into your backpack!") 
+			
+			local head = char:FindFirstChild("Head")
+			if head then
+				-- 🎵 1. SATISFYING SECURE SOUND
+				local sfx = Instance.new("Sound")
+				sfx.SoundId = "rbxassetid://135329036031873" -- Cash Register 'Cha-Ching!'
+				sfx.Volume = 1.2
+				sfx.RollOffMaxDistance = 100
+				sfx.Parent = head
+				sfx:Play()
+				game:GetService("Debris"):AddItem(sfx, 3)
+
+				-- ✨ 2. VISUAL SPARKLE BURST (JUICED UP)
+				local burstAtt = Instance.new("Attachment")
+				-- Raised slightly higher so it clears tall hats
+				burstAtt.Position = Vector3.new(0, 2.5, 0) 
+				burstAtt.Parent = head
+
+				local emitter = Instance.new("ParticleEmitter")
+				emitter.Texture = "rbxassetid://730599293" 
+				emitter.Color = ColorSequence.new(Color3.fromRGB(255, 215, 0)) 
+				
+				-- 🌟 UPGRADE 1: LightEmission makes them glow neon bright and ignore shadows!
+				emitter.LightEmission = 1 
+				
+				-- 🌟 UPGRADE 2: ZOffset forces particles to render ON TOP of the player's hair/accessories
+				emitter.ZOffset = 1 
+				
+				-- 🌟 UPGRADE 3: Doubled the physical size of the stars
+				emitter.Size = NumberSequence.new({
+					NumberSequenceKeypoint.new(0, 1.5), -- Started at 0.8
+					NumberSequenceKeypoint.new(1, 0)
+				})
+				
+				-- 🌟 UPGRADE 4: Shoot them out faster and wider (like fireworks)
+				emitter.Speed = NumberRange.new(25, 45) 
+				emitter.SpreadAngle = Vector2.new(90, 90) -- Changed from 45 to 90 for a huge dome burst
+				emitter.EmissionDirection = Enum.NormalId.Top
+				
+				-- 🌟 UPGRADE 5: High drag makes them explode fast, then suddenly hang in the air
+				emitter.Lifetime = NumberRange.new(0.8, 1.5) 
+				emitter.Drag = 4 
+				
+				emitter.Rate = 0 
+				emitter.Parent = burstAtt
+				
+				-- 🌟 UPGRADE 6: Massive increase to particle count!
+				-- Base of 40 stars, plus 15 more for EVERY item! (10 items = 190 stars!)
+				local emitAmount = 40 + (count * 15)
+				emitter:Emit(emitAmount)
+				
+				game:GetService("Debris"):AddItem(burstAtt, 3)
+			end
 		else
 			n:FireClient(player, "Backpack full! Couldn't deposit.")
 		end
@@ -881,7 +1088,8 @@ function CollectionManager.spawnAllPickups()
 end
 
 function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart)
-	local template, templateName = pickRandomTemplate(rarity)
+	-- Use the module name prefix
+	local template, templateName = CollectionManager.pickRandomTemplate(rarity)
 	if not template then return end
 
 	local clone = template:Clone()
@@ -998,14 +1206,13 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 	prompt.RequiresLineOfSight = false
 	prompt.Parent = promptParent
 
-	local timerGui = promptParent:FindFirstChild("TimerGui")
-	local timeLabel = timerGui and timerGui:FindFirstChild("TimeLeft") and timerGui.TimeLeft:FindFirstChild("TimeLeft")
-	if timerGui then timerGui.Enabled = true end
-
 	clone.Parent = getOrCreateContainer()
 
 	local duration = math.random(30, 60)
 	local spawnTime = os.time()
+
+	-- 🎯 ATTACH OUR NEW DYNAMIC TIMER
+	local timeLabel = attachDynamicTimer(promptParent, duration)
 
 	task.spawn(function()
 		while clone and clone.Parent do
@@ -1015,6 +1222,7 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 			if remaining <= 0 then
 				if not clone:GetAttribute("PickedUp") then
 					clone:Destroy()
+					-- THIS IS THE NORMAL ITEM RESPAWN
 					task.delay(GameConfig.BRAINROT_RESPAWN_DELAY, function()
 						CollectionManager.spawnSinglePickup(rarity, floorPart)
 					end)
@@ -1024,7 +1232,9 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 			
 			if timeLabel then 
 				timeLabel.Text = tostring(remaining) .. "s" 
-				if remaining <= 10 then timeLabel.TextColor3 = Color3.new(1, 0, 0) end
+				if remaining <= 10 then 
+					timeLabel.TextColor3 = Color3.fromRGB(255, 60, 60) -- Turns Red!
+				end
 			end
 			task.wait(1)
 		end
@@ -1062,7 +1272,8 @@ function CollectionManager.spawnSinglePickup(rarity: string, floorPart: BasePart
 end
 
 function CollectionManager.spawnDivinePickup(floorPart: BasePart)
-	local template, templateName = pickRandomTemplate("Divine")
+	-- Use the module name prefix
+	local template, templateName = CollectionManager.pickRandomTemplate("Divine")
 	if not template then return end
 	CollectionManager._divineSpawned = true
 
@@ -1170,14 +1381,13 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 	prompt.RequiresLineOfSight = false
 	prompt.Parent = promptParent
 
-	local timerGui = promptParent:FindFirstChild("TimerGui")
-	local timeLabel = timerGui and timerGui:FindFirstChild("TimeLeft") and timerGui.TimeLeft:FindFirstChild("TimeLeft")
-	if timerGui then timerGui.Enabled = true end
-
 	clone.Parent = getOrCreateContainer()
 
 	local duration = math.random(30, 60)
 	local spawnTime = os.time()
+
+	-- 🎯 ATTACH OUR NEW DYNAMIC TIMER
+	local timeLabel = attachDynamicTimer(promptParent, duration)
 
 	task.spawn(function()
 		while clone and clone.Parent do
@@ -1187,12 +1397,18 @@ function CollectionManager.spawnDivinePickup(floorPart: BasePart)
 			if remaining <= 0 then
 				if not clone:GetAttribute("PickedUp") then
 					clone:Destroy()
+					-- THIS IS THE DIVINE ITEM RESPAWN
 					CollectionManager._divineSpawned = false
 				end
 				break
 			end
 			
-			if timeLabel then timeLabel.Text = tostring(remaining) .. "s" end
+			if timeLabel then 
+				timeLabel.Text = tostring(remaining) .. "s" 
+				if remaining <= 10 then 
+					timeLabel.TextColor3 = Color3.fromRGB(255, 60, 60) -- Turns Red!
+				end
+			end
 			task.wait(1)
 		end
 	end)
@@ -1433,12 +1649,38 @@ function CollectionManager.spawnDroppedItem(rarity: string, templateName: string
 
 	clone.Parent = getOrCreateContainer()
 
-	-- 🧹 6. CLEANUP DELAY: Items disappear after 60 seconds if not picked up
-	task.delay(60, function()
-		if clone and clone.Parent then
-			clone:Destroy()
+	-- 🎯 THE DROPPED TIMER FIX:
+	local duration = 60
+	local spawnTime = os.time()
+	local timeLabel = nil
+	if promptParent then
+		timeLabel = attachDynamicTimer(promptParent, duration)
+	end
+
+	-- 🧹 Visible Cleanup Loop
+	task.spawn(function()
+		while clone and clone.Parent do
+			local elapsed = os.time() - spawnTime
+			local remaining = duration - elapsed
+			
+			if remaining <= 0 then
+				clone:Destroy()
+				break
+			end
+			
+			if timeLabel then 
+				timeLabel.Text = tostring(remaining) .. "s"
+				if remaining <= 10 then 
+					timeLabel.TextColor3 = Color3.fromRGB(255, 60, 60) 
+				end
+			end
+			task.wait(1)
 		end
 	end)
+end
+
+function CollectionManager.didPlayerSell(player: Player)
+	return hasSoldThisSession[player] or false
 end
 
 return CollectionManager

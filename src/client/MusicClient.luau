@@ -38,7 +38,7 @@ local nextSound: Sound?
 
 -- State
 local isMuted  = false
-local volume   = 0.5   -- 0‑1
+local volume   = 0.25   -- 0‑1
 local playlist: { string } = {}
 local trackIndex = 0
 

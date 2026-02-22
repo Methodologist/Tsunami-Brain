@@ -31,14 +31,12 @@ end
 --  Background Music  (asset IDs played in shuffled order on the client)
 --------------------------------------------------------------------------------
 GameConfig.MUSIC_IDS = {
-	"rbxassetid://140461535677127",  -- Track 1
 
-	"rbxassetid://134155913202459",  -- Track 3
-	"rbxassetid://133054925243074",  -- Track 4
-	"rbxassetid://126889157130640",  -- Track 5
+	"rbxassetid://140543843046309",  -- Track 2
+
 }
 
-GameConfig.MUSIC_DEFAULT_VOLUME = 0.5   -- 0‑1, starting volume
+GameConfig.MUSIC_DEFAULT_VOLUME = 0.25   -- 0‑1, starting volume
 
 --------------------------------------------------------------------------------
 --  Sell values per rarity
@@ -82,13 +80,14 @@ GameConfig.MAX_CARRY     = 1  -- Hands limit (wild pickups in the tsunami zone)
 --  Bases
 --------------------------------------------------------------------------------
 GameConfig.MAX_PLAYERS     = 10
-GameConfig.SLOTS_PER_BASE  = 30
+GameConfig.SLOTS_PER_BASE  = 40
 GameConfig.SLOTS_PER_FLOOR = 10
 
 -- In-game money cost to unlock each floor (floor 1 is always free)
 GameConfig.FLOOR_COSTS = {
-    [2] = 50000,  -- Cost to unlock Floor 2
-    [3] = 100000, -- Cost to unlock Floor 3
+    [2] = 100000,  -- Cost to unlock Floor 2
+    [3] = 200000, -- Cost to unlock Floor 3
+	[4] = 400000, -- Cost to unlock Floor 4
 }
 
 --------------------------------------------------------------------------------
@@ -136,6 +135,8 @@ GameConfig.REMOTES = {
     ShowMoneyPop   = "ShowMoneyPop", -- 👈 ADD THIS LINE
 	SendNotification = "SendNotification",
 	PromptYoink = "PromptYoink",
+
+	ClaimTimeReward = "ClaimTimeReward",
 
 	OpenGiftUI     = "OpenGiftUI",   -- Opens the selector for the sender
     SendGift       = "SendGift",     -- Tells server to move the item

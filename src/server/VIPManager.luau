@@ -81,6 +81,9 @@ function VIPManager.checkVIP(player: Player)
 				local crown = crownTemplate:Clone()
 				crown.Name = "VIPCrown"
 				crown.Adornee = head
+
+				crown.StudsOffset = Vector3.new(0, -0.5, 0) -- Lower the 1.5 to move it further down
+
 				crown.Parent = head
 			end
 		end

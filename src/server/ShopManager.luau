@@ -168,8 +168,8 @@ function ShopManager.sellAll(player: Player)
 	local char = player.Character
 	if not char then return end
 
-	-- 1. Find the tool currently being held (parented to the Character)
-	local heldTool = char:FindFirstChildWhichIsA("Tool")
+	-- 1. Find the tool currently in the player's hand
+	local heldTool = char:FindFirstChildOfClass("Tool")
 	
 	if not heldTool then
 		local n = ShopManager._remotes.NotifyPlayer
@@ -177,39 +177,39 @@ function ShopManager.sellAll(player: Player)
 		return
 	end
 
-	-- 2. Identify the item and its rarity
-	local itemName = heldTool.Name
-	-- We assume your CollectionManager tags tools with a "Rarity" attribute
+	-- 2. Identify the item traits
+	local itemName = heldTool:GetAttribute("BrainrotName") or heldTool.Name
 	local itemRarity = heldTool:GetAttribute("Rarity") or "Common"
 	
-	-- 3. Calculate value from GameConfig
+	-- 3. Calculate value
 	local price = GameConfig.SELL_VALUES[itemRarity] or 0
-
 	if heldTool:GetAttribute("IsBig") then price *= 2 end
 	if heldTool:GetAttribute("IsShiny") then price = math.floor(price * 1.5) end
 	if heldTool:GetAttribute("Mutation") and heldTool:GetAttribute("Mutation") ~= "None" then
-		price *= 2 -- Double price for Mutants!
+		price *= 2
 	end
 	
-	-- 4. Remove from data and game
+	-- 4. THE FIX: Remove one from data and SAVE immediately
 	if collectionMgr then
-		-- Remove from the player's backpack data table
+		-- Use the function you just showed me to wipe it from the data table
 		collectionMgr.removeToolByName(player, itemName, itemRarity)
 		
-		-- Delete the physical tool
+		-- Destroy the one in the hand
 		heldTool:Destroy()
 		
-		-- Add money and update UI
+		-- Give money
 		baseMgr.addMoney(player, price)
+		
+		-- 🎯 FORCE THE CLOUD TO UPDATE
+		-- This stops the "Phantom Item" from coming back on relog
+		baseMgr.saveData(player)
+		
 		collectionMgr.sendBackpackUpdate(player)
 		
-		-- Success notification
 		local n = ShopManager._remotes.NotifyPlayer
 		if n then 
 			n:FireClient(player, "💰 Sold " .. itemName .. " for $" .. price .. "!") 
 		end
-		
-		print("💸 [ShopManager] " .. player.Name .. " sold equipped " .. itemName)
 	end
 end
 

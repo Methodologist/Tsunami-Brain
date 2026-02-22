@@ -26,6 +26,38 @@ local assignments:    { [Player]: number }   = {}
 local occupiedBases: { [number]: Player? }  = {}  
 local playerData:     { [Player]: any }      = {}  
 
+-- ── 🖼️ NEW: Setup Owner Portrait ───────────────────────────────────────────
+-- This fetches the player's headshot and puts it on the base sign!
+local function setupOwnerPortrait(baseFolder, player)
+	-- Look for the part we named in Studio
+	local portraitPart = baseFolder:FindFirstChild("OwnerPortraitPart", true)
+	if not portraitPart then return end
+
+	local surfaceGui = portraitPart:WaitForChild("SurfaceGui", 5)
+	local face = surfaceGui and surfaceGui:FindFirstChild("Face", true)
+	local nameLabel = surfaceGui and surfaceGui:FindFirstChild("PlayerName", true)
+
+	if face and nameLabel then
+		-- 1. Set the Name
+		nameLabel.Text = "OWNER: " .. player.Name
+
+		-- 2. Fetch the Headshot Thumbnail
+		task.spawn(function()
+			local userId = player.UserId
+			local thumbType = Enum.ThumbnailType.HeadShot
+			local thumbSize = Enum.ThumbnailSize.Size420x420
+			
+			local success, content, isReady = pcall(function()
+				return game:GetService("Players"):GetUserThumbnailAsync(userId, thumbType, thumbSize)
+			end)
+
+			if success and isReady then
+				face.Image = content
+			end
+		end)
+	end
+end
+
 -- ── Workspace helpers ──────────────────────────────────────────────────────────
 
 local function getBaseModel(baseNum: number): Model?
@@ -265,7 +297,8 @@ function BaseManager.loadData(player: Player)
 	else
 		local claimedSpot = false
 		local promoSuccess, currentCount = pcall(function()
-			return PromoStore:UpdateAsync("ClaimCount", function(oldValue)
+			-- 🎯 Change "ClaimCount" to "Count_v4"
+			return PromoStore:UpdateAsync("Count_v4", function(oldValue)
 				oldValue = oldValue or 0
 				if oldValue < 150 then
 					claimedSpot = true
@@ -310,9 +343,14 @@ function BaseManager.saveData(player: Player)
 	if not pd then return end
 	if not dataStore then return end
 
+	-- 🎯 THE HARD SYNC: Forces the internal player data to match the backpack state
 	local currentBp = collectionMgr.getBackpack(player)
-	if currentBp then pd.Brainrots.BrainrotTools = table.clone(currentBp) end
-	
+	if currentBp then
+		pd.Brainrots.BrainrotTools = table.clone(currentBp)
+	else
+		pd.Brainrots.BrainrotTools = {}
+	end
+
 	pd.OtherData.IsVIP = player:GetAttribute("IsVIP") or false
 
 	local key = "PlayerData_" .. player.UserId
@@ -400,12 +438,20 @@ function BaseManager.assignBase(player: Player): number?
 			occupiedBases[i] = player
 			assignments[player] = i
 			
-			-- ✅ Log the event BEFORE returning
+			local baseModel = getBaseModel(i)
+			if baseModel then
+				-- 🎯 This is the critical "Stamp" for the LocalScript
+				baseModel:SetAttribute("OwnerId", player.UserId)
+
+				-- 🖼️ NEW: Update the portrait sign for the new owner!
+				setupOwnerPortrait(baseModel, player)
+			end
+			
 			pcall(function()
 				AnalyticsService:LogOnboardingFunnelStepEvent(player, 2, "Claimed Base")
 			end)
 			
-			return i -- 🚪 Now we exit with the base number
+			return i 
 		end
 	end
 	return nil
@@ -416,6 +462,9 @@ function BaseManager.releaseBase(player: Player)
 	if num then
 		local baseModel = getBaseModel(num)
 		if baseModel then
+			-- 🧹 CLEAR THE TAG so the path hides immediately
+			baseModel:SetAttribute("OwnerId", nil) 
+
 			for _, slot in pairs(getSlotParts(baseModel)) do 
 				clearSlotVisual(slot.Base) 
 			end
@@ -541,6 +590,34 @@ function BaseManager.rebuildBase(player: Player)
 	
 	local baseModel = getBaseModel(num)
 	if not baseModel then return end
+
+	-- 🏗️ WIRE UP THE YELLOW BASE UPGRADE BUTTON
+	local upgradePart = baseModel:FindFirstChild("BaseUpgradeButton", true)
+	if upgradePart then
+		local prompt = getOrCreatePrompt(upgradePart, "UpgradeBasePrompt", "Upgrade Base")
+		prompt:SetAttribute("OwnerId", player.UserId)
+		
+		-- Update the text based on current level
+		local currentLevel = pd.BaseLevel or 1
+		local cost = GameConfig.GET_UPGRADE_COST(currentLevel)
+		prompt.ObjectText = "Base Level " .. currentLevel .. " -> " .. (currentLevel + 1)
+		prompt.ActionText = "Upgrade ($" .. formatMoney(cost) .. ")"
+		
+		if not upgradePart:GetAttribute("Connected") then
+			upgradePart:SetAttribute("Connected", true)
+			prompt.Triggered:Connect(function(triggerPlayer)
+				if triggerPlayer.UserId == prompt:GetAttribute("OwnerId") then
+					-- This triggers the 'remotes.UpgradeBase' logic you have in init!
+					if BaseManager._remotes and BaseManager._remotes.UpgradeBase then
+						BaseManager._remotes.UpgradeBase:FireServer()
+						-- Small delay to let the server update data before we refresh the UI
+						task.wait(0.2)
+						BaseManager.updateAllPrompts(baseModel, triggerPlayer)
+					end
+				end
+			end)
+		end
+	end
 
 	BaseManager.applyFloorState(baseModel, pd.OtherData.FloorsUnlocked or 1)
 	local slots = getSlotParts(baseModel)
@@ -693,14 +770,19 @@ function BaseManager.updateAllPrompts(baseModel: Model, player: Player)
 			local currentFloors = pd.OtherData.FloorsUnlocked or 1
 			local nextFloor = currentFloors + 1
 			
-			-- 🛡️ SAFE COUNT: Ensure GameConfig is loaded
-			local maxFloors = 1
+			-- 🛡️ DYNAMIC MAX FLOOR DETECTION
+			local maxFloors = 0
 			if GameConfig and GameConfig.FLOOR_COSTS then
 				for floorNum, _ in pairs(GameConfig.FLOOR_COSTS) do 
 					if floorNum > maxFloors then maxFloors = floorNum end
 				end
 			end
-			if maxFloors == 1 then maxFloors = 3 end -- Fallback
+			
+			-- If the config loop failed, manually count the physical folders
+			if maxFloors <= 1 then
+				local floorFolder = baseModel:FindFirstChild("Floors")
+				maxFloors = floorFolder and #floorFolder:GetChildren() or 4
+			end
 
 			local cost = GameConfig.FLOOR_COSTS[nextFloor]
 
@@ -965,24 +1047,28 @@ function BaseManager.init(config, remotes, collectionManager)
 	end
 
 	if remotes.BuyFloor then
-		remotes.BuyFloor.OnServerEvent:Connect(function(player)
+		remotes.BuyFloor.OnServerEvent:Connect(function(player) -- 🎯 FIXED THIS LINE
 			local pd = BaseManager.getData(player)
 			if not pd then return end
 
 			local currentFloors = pd.OtherData.FloorsUnlocked or 1
 			local nextFloor = currentFloors + 1
 			
-			-- 🛡️ SAFE COUNT: Ensure GameConfig is loaded and count the floors
+			-- 🛡️ IMPROVED MAX FLOOR DETECTION
 			local maxFloors = 0
 			if GameConfig and GameConfig.FLOOR_COSTS then
-				-- We use a loop to count just in case the # operator is being finicky
-				for _ in pairs(GameConfig.FLOOR_COSTS) do
-					maxFloors += 1
+				for floorNum, _ in pairs(GameConfig.FLOOR_COSTS) do
+					if floorNum > maxFloors then maxFloors = floorNum end
 				end
 			end
 			
-			-- Fallback if the table is still empty for some reason
-			if maxFloors == 0 then maxFloors = 3 end 
+			-- 🎯 DYNAMIC FALLBACK: Find the base model so we can count folders
+			if maxFloors <= 1 then 
+				local bNum = assignments[player]
+				local bModel = bNum and getBaseModel(bNum)
+				local baseFolders = bModel and bModel:FindFirstChild("Floors")
+				maxFloors = baseFolders and #baseFolders:GetChildren() or 4
+			end
 
 			local cost = GameConfig.FLOOR_COSTS[nextFloor]
 
@@ -994,11 +1080,11 @@ function BaseManager.init(config, remotes, collectionManager)
 			if BaseManager.spendMoney(player, cost) then
 				BaseManager.unlockNextFloor(player)
 				
-				-- 🔄 REFRESH THE UI & PROMPTS IMMEDIATELY
-				local baseNum = assignments[player]
-				local baseModel = getBaseModel(baseNum)
-				if baseModel then
-					BaseManager.updateAllPrompts(baseModel, player)
+				-- 🔄 REFRESH IMMEDIATELY
+				local bNum = assignments[player]
+				local bModel = bNum and getBaseModel(bNum)
+				if bModel then
+					BaseManager.updateAllPrompts(bModel, player)
 				end
 				
 				remotes.NotifyPlayer:FireClient(player, "🚀 Floor " .. nextFloor .. " Unlocked!")
@@ -1014,7 +1100,8 @@ function BaseManager.init(config, remotes, collectionManager)
 			counterValue = Instance.new("IntValue"); counterValue.Name = "First100Counter"; counterValue.Parent = ReplicatedStorage
 		end
 		while true do
-			local success, count = pcall(function() return PromoStore:GetAsync("ClaimCount") end)
+			-- 🎯 Change "ClaimCount" to "Count_v4"
+			local success, count = pcall(function() return PromoStore:GetAsync("Count_v4") end)
 			if success then counterValue.Value = count or 0 end
 			task.wait(30)
 		end
