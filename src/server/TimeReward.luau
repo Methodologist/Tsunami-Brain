@@ -2,19 +2,19 @@ local TimeReward = {}
 local Players = game:GetService("Players")
 
 local REWARD_TIERS = {
-	{Time = 60,    Amount = 500,    Rarity = "Uncommon"},
-	{Time = 300,   Amount = 2500,   Rarity = "Rare"},
-	{Time = 600,   Amount = 7500,   Rarity = "Epic"},
-	{Time = 1800,  Amount = 25000,  Rarity = "Legendary"},
-	{Time = 3600,  Amount = 60000,  Rarity = "Mythical"},
-	{Time = 10800, Amount = 250000, Rarity = "Cosmic", IsJackpot = true}
+	{Time = 60,    Amount = 5000,    Rarity = "Uncommon"},
+	{Time = 300,   Amount = 25000,   Rarity = "Rare"},
+	{Time = 600,   Amount = 75000,   Rarity = "Epic"},
+	{Time = 1800,  Amount = 250000,  Rarity = "Legendary"},
+	{Time = 3600,  Amount = 600000,  Rarity = "Mythical"},
+	{Time = 10800, Amount = 2500000, Rarity = "Secret", IsJackpot = true}
 }
 
-local playerTiers = {} 
+local playerClaimed = {}    -- 🎯 NEW: Tracks individual claims { [1]=true, [2]=false... }
 local playerStartTimes = {} 
-local playerTimelines = {} 
+local playerTimelines = {}  
 
--- 🎲 THE PRE-ROLLER: Now includes the specific Item Name!
+-- 🎲 THE PRE-ROLLER
 local function generateRandomTimeline(collectionMgr)
 	local timeline = {}
 	for i = 1, #REWARD_TIERS do
@@ -34,74 +34,84 @@ local function generateRandomTimeline(collectionMgr)
 		local isShiny = (math.random(1, 100) <= 10) or (i == 6)
 		local isBig = (math.random(1, 100) <= 25) or (i == 6)
 		
-		-- 🎯 Pre-roll the physical item from your CollectionManager!
 		local template, itemName = collectionMgr.pickRandomTemplate(tierData.Rarity)
-		itemName = itemName or "Mystery Item" -- Fallback just in case
+		itemName = itemName or "Mystery Item"
 		
-		-- Store everything
 		timeline[i] = {ItemName = itemName, Mutation = mut, IsShiny = isShiny, IsBig = isBig}
 	end
 	return timeline
 end
 
 function TimeReward.init(remotes, baseMgr, collectionMgr)
-	print("💎 [TimeReward] Randomized Timeline Initialized!")
+	print("💎 [TimeReward] Independent Timeline Initialized!")
 
 	remotes.ClaimTimeReward.OnServerEvent:Connect(function(player)
-		-- 🎯 Pass collectionMgr so it can pick the items
+		-- Initialize if first time
 		if not playerTimelines[player] then
 			playerTimelines[player] = generateRandomTimeline(collectionMgr)
+			playerClaimed[player] = {}
+			playerStartTimes[player] = tick()
 		end
 		
-		local tierIndex = playerTiers[player] or 1
-		local data = REWARD_TIERS[tierIndex]
 		local now = tick()
-		
-		if not playerStartTimes[player] then
-			playerStartTimes[player] = now
-			remotes.ClaimTimeReward:FireClient(player, data.Time, tierIndex, playerTimelines[player])
-			return
-		end
-
 		local elapsed = now - playerStartTimes[player]
-		local remaining = data.Time - elapsed
-
-		if elapsed < (data.Time - 5) then
-			remotes.ClaimTimeReward:FireClient(player, math.max(1, remaining), tierIndex, playerTimelines[player])
-			return
+		
+		-- 1. Find the tier they are CURRENTLY waiting for
+		local tierToClaim = 1
+		for i = 1, #REWARD_TIERS do
+			if not playerClaimed[player][i] then
+				tierToClaim = i
+				break
+			end
 		end
 
-		-- 3. SUCCESS! Give the PRE-ROLLED item!
-		print("✅ [Server] Rewarding " .. player.Name .. " for Tier " .. tierIndex)
-		baseMgr.addMoney(player, data.Amount)
+		local data = REWARD_TIERS[tierToClaim]
 		
-		-- 🎯 Extract the pre-rolled data
-		local rolledData = playerTimelines[player][tierIndex]
-		local itemName = rolledData.ItemName
-		local mutation = rolledData.Mutation
-		
-		-- Send the exact pre-rolled item to the backpack
-		collectionMgr.addToBackpack(player, itemName, data.Rarity, 1, mutation, data.IsJackpot, rolledData.IsShiny, rolledData.IsBig)
+		-- 2. Logic: Process the claim if the time is met
+		if elapsed >= (data.Time - 2) then
+			print("✅ [Server] Rewarding " .. player.Name .. " for Tier " .. tierToClaim)
+			
+			playerClaimed[player][tierToClaim] = true
+			baseMgr.addMoney(player, data.Amount)
+			
+			local rolledData = playerTimelines[player][tierToClaim]
+			
+			-- 🎯 FIX: Pass the Mutation, IsBig, and IsShiny traits to the Backpack!
+			collectionMgr.addToBackpack(
+				player, 
+				rolledData.ItemName, 
+				data.Rarity, 
+				1, 
+				rolledData.Mutation, 
+				rolledData.IsBig, 
+				rolledData.IsShiny
+			)
 
-		-- 4. Advance Tier
-		local nextTier = tierIndex + 1
-		if nextTier > #REWARD_TIERS then
-			nextTier = 1
-			playerTimelines[player] = generateRandomTimeline(collectionMgr) 
-			playerStartTimes[player] = tick() -- 🎯 ONLY reset time if they finish the full 3-hour loop
+			-- If all 6 are done, reset the whole 3-hour cycle
+			if tierToClaim == 6 then
+				playerClaimed[player] = {}
+				playerStartTimes[player] = tick()
+				playerTimelines[player] = generateRandomTimeline(collectionMgr)
+				elapsed = 0
+			end
 		end
-		
-		playerTiers[player] = nextTier
-		-- 🎯 REMOVED the old playerStartTimes reset from here so it remains continuous!
-		
-		local nextData = REWARD_TIERS[nextTier]
-		local newRemaining = nextData.Time - (tick() - playerStartTimes[player])
-		
-		remotes.ClaimTimeReward:FireClient(player, math.max(0, newRemaining), nextTier, playerTimelines[player])
+
+		-- 🎯 THE FIX: Re-calculate the NEXT tier to send back to the client
+		-- This ensures the Client knows to start the NEXT countdown immediately.
+		local nextTier = 1
+		for i = 1, #REWARD_TIERS do
+			if not playerClaimed[player][i] then
+				nextTier = i
+				break
+			end
+		end
+
+		-- Sync back with the UPDATED nextTier
+		remotes.ClaimTimeReward:FireClient(player, elapsed, playerClaimed[player], playerTimelines[player], nextTier)
 	end)
 	
 	Players.PlayerRemoving:Connect(function(player)
-		playerTiers[player] = nil
+		playerClaimed[player] = nil
 		playerStartTimes[player] = nil
 		playerTimelines[player] = nil
 	end)

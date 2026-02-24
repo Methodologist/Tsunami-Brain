@@ -48,7 +48,6 @@ local function spawnDivine()
 		table.insert(divines, name)
 	end
 	
-	-- 🎯 THIS WAS MISSING: Pick a random item from the list!
 	if #divines == 0 then warn("❌ No Divine items found in data!") return end
 	local chosenName = divines[math.random(1, #divines)]
 	
@@ -61,8 +60,41 @@ local function spawnDivine()
 	
 	local divineModel = template:Clone()
 	divineModel.Name = "Active_Divine"
+
+	-- 🎲 3. THE DICE ROLLS: Roll for Traits and Mutations!
+	local isBig = math.random() <= 0.25 -- 25% chance for BIG
+	local isShiny = math.random() <= 0.10 -- 10% chance for SHINY
+	
+	local rand = math.random()
+	local cumulative = 0
+	local chosenMutation = "None"
+
+	for mutation, chance in pairs(BrainrotData.MutationDropChances) do
+		cumulative += chance
+		if rand <= cumulative then
+			chosenMutation = mutation
+			break
+		end
+	end
+
+	-- ✨ 4. APPLY THE VISUALS TO THE HOVERING MODEL
+	if isBig then
+		if divineModel:IsA("Model") then divineModel:ScaleTo(divineModel:GetScale() * 1.5) else divineModel.Size *= 1.5 end
+	end
+
+	if isShiny then
+		local sparkles = Instance.new("Sparkles")
+		sparkles.SparkleColor = Color3.fromRGB(255, 255, 255)
+		local p = divineModel:FindFirstChild("Handle") or divineModel.PrimaryPart or divineModel:FindFirstChildWhichIsA("BasePart", true)
+		if p then sparkles.Parent = p end
+	end
+
+	if chosenMutation ~= "None" and BrainrotData.MutationApplyFunctions[chosenMutation] then
+		BrainrotData.MutationApplyFunctions[chosenMutation](divineModel)
+	end
 	
 	-- 🛑 THE FAILSAFE: Freeze all parts in place so it can't fall
+	local anchorPart = divineModel:FindFirstChild("HumanoidRootPart") or divineModel.PrimaryPart or divineModel:FindFirstChildWhichIsA("BasePart")
 	for _, part in pairs(divineModel:GetDescendants()) do
 		if part:IsA("BasePart") then
 			part.Anchored = true
@@ -78,37 +110,86 @@ local function spawnDivine()
 	end
 	divineModel.Parent = workspace
 	
-	-- 3. Add a glowing beacon
+	-- Add a glowing beacon
 	local highlight = Instance.new("Highlight")
-	highlight.FillColor = Color3.fromRGB(255, 255, 255) -- Glowing White for Divine
+	highlight.FillColor = Color3.fromRGB(255, 255, 255)
 	highlight.OutlineColor = Color3.new(1, 1, 1)
 	highlight.Parent = divineModel
 
-	-- 4. Create the Claim Prompt
-	local promptPart = divineModel:FindFirstChild("HumanoidRootPart") or divineModel.PrimaryPart or divineModel:FindFirstChildWhichIsA("BasePart")
-	if promptPart then
+	-- 🏷️ GENERATE THE DISPLAY NAME
+	local shinyTag = isShiny and "✨ " or ""
+	local bigTag = isBig and "BIG " or ""
+	local mutTag = (chosenMutation ~= "None") and ("[" .. string.upper(chosenMutation) .. "] ") or ""
+	local fullDisplayName = shinyTag .. bigTag .. mutTag .. chosenName
+
+	-- 📡 5. NEW: THE GLOBAL BEACON NAMETAG
+	if anchorPart then
+		local billboard = Instance.new("BillboardGui")
+		billboard.Name = "GlobalDivineTag"
+		billboard.Adornee = anchorPart
+		billboard.Size = UDim2.new(0, 600, 0, 150) -- Massive size so the text doesn't squish
+		billboard.StudsOffset = Vector3.new(0, 8, 0) -- Hover high above the item
+		
+		-- THE MAGIC SETTINGS:
+		billboard.MaxDistance = math.huge -- Never fades away based on distance
+		billboard.AlwaysOnTop = true -- Renders THROUGH walls, bases, and terrain!
+		
+		local nameLabel = Instance.new("TextLabel")
+		nameLabel.Size = UDim2.new(1, 0, 1, 0)
+		nameLabel.BackgroundTransparency = 1
+		nameLabel.Text = "🌟 " .. fullDisplayName .. " 🌟\n(DIVINE)"
+		nameLabel.Font = Enum.Font.GothamBlack
+		nameLabel.TextScaled = true
+		
+		-- Color it based on mutation, otherwise default to bright gold
+		if chosenMutation ~= "None" and BrainrotData.MutationColors[chosenMutation] then
+			nameLabel.TextColor3 = BrainrotData.MutationColors[chosenMutation]
+		else
+			nameLabel.TextColor3 = Color3.fromRGB(255, 215, 0)
+		end
+		
+		-- Thick black outline makes it readable against the bright sky
+		local stroke = Instance.new("UIStroke")
+		stroke.Thickness = 4
+		stroke.Color = Color3.new(0, 0, 0)
+		stroke.Parent = nameLabel
+
+		nameLabel.Parent = billboard
+		billboard.Parent = divineModel
+	end
+
+	-- 6. Create the Claim Prompt
+	if anchorPart then
 		local prompt = Instance.new("ProximityPrompt")
 		prompt.ActionText = "Claim Divine!"
-		prompt.ObjectText = chosenName
+		prompt.ObjectText = fullDisplayName
 		prompt.HoldDuration = 1.5
 		prompt.MaxActivationDistance = 10
-		prompt.Parent = promptPart
+		prompt.Parent = anchorPart
 		
 		isSpawned = true
 		
 		prompt.Triggered:Connect(function(player)
-			-- 🎒 Give to player as a "Divine" tier
-			local success = CollectionManager.addToBackpack(player, chosenName, "Divine", 1)
+			-- 🚀 Give to player with ALL the rolled stats applied!
+			local success = CollectionManager.addToCarried(
+				player, 
+				chosenName, 
+				"Divine", 
+				template, 
+				chosenMutation, 
+				isBig, 
+				isShiny
+			)
 			
 			if success then
 				if notifyRemote then
-					notifyRemote:FireAllClients("🌟 " .. player.Name .. " claimed the Divine " .. chosenName .. "! 🌟")
+					notifyRemote:FireAllClients("🌟 " .. string.upper(player.Name) .. " CLAIMED THE " .. string.upper(fullDisplayName) .. "! 🌟")
 				end
 				divineModel:Destroy()
 				isSpawned = false
 			else
 				if notifyRemote then
-					notifyRemote:FireClient(player, "🎒 Backpack is full! Make space!")
+					notifyRemote:FireClient(player, "✋ Your hands are full! Deposit your current item at the Safezone!")
 				end
 			end
 		end)
@@ -122,7 +203,7 @@ task.spawn(function()
 		for timeLeft = SPAWN_TIME, 0, -1 do
 			-- Pause the timer if the item is currently waiting to be picked up
 			while isSpawned do
-				updateAllBoards("WAITING FOR CLAIM!")
+				updateAllBoards("DIVINE SPAWNED!")
 				task.wait(1)
 			end
 			

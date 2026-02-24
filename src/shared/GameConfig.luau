@@ -36,7 +36,7 @@ GameConfig.MUSIC_IDS = {
 
 }
 
-GameConfig.MUSIC_DEFAULT_VOLUME = 0.25   -- 0‑1, starting volume
+GameConfig.MUSIC_DEFAULT_VOLUME = 0.10   -- 0‑1, starting volume
 
 --------------------------------------------------------------------------------
 --  Sell values per rarity
@@ -160,4 +160,3 @@ GameConfig.REMOTES = {
 GameConfig.DATA_STORE_NAME = "HallwayTsunami_v1"
 
 return GameConfig
-

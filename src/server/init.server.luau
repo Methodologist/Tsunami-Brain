@@ -142,8 +142,8 @@ local ShopManager       = require(script:WaitForChild("ShopManager"))
 local VIPManager        = require(script:WaitForChild("VIPManager"))
 local EngagementManager = require(script:WaitForChild("EngagementManager"))
 local TradeManager = require(script:WaitForChild("TradeManager"))
-
 local TimeReward = require(script:WaitForChild("TimeReward"))
+local LuckyBlockManager = require(script:WaitForChild("LuckyBlockManager")) -- 🎯 ADD THIS HERE!
 
 -- ── Init modules (order matters: dependencies first) ───────────────────────────
 CollectionManager.init(GameConfig, remotes, BaseManager)
@@ -153,8 +153,8 @@ ShopManager.init(GameConfig, remotes, BaseManager, CollectionManager)
 VIPManager.init(GameConfig, remotes, ShopManager)
 EngagementManager.init(GameConfig)
 TradeManager.init(GameConfig, remotes, CollectionManager)
-
 TimeReward.init(remotes, BaseManager, CollectionManager)
+LuckyBlockManager.init(GameConfig, remotes, CollectionManager) -- 🎯 AND ADD THIS HERE!
 
 
 -- Connect slot prompts AFTER all modules are initialised
@@ -241,20 +241,6 @@ Players.PlayerAdded:Connect(function(player)
 		remotes.NotifyPlayer:FireClient(player, "Welcome! You've been assigned to Base " .. baseNum)
 	end
 
-	-- 🎁 8. THE ONLY TIMER START
-	-- 🎁 8. THE ONLY TIMER START
-	task.spawn(function()
-		local char = player.Character or player.CharacterAdded:Wait()
-		task.wait(5) -- Increased buffer to ensure HUD is 100% loaded
-		
-		if remotes.ClaimTimeReward then
-			-- 🚀 FORCING THE START: This wakes up the HUD on Tier 1
-			remotes.ClaimTimeReward:FireClient(player, 60, 1) 
-			print("⏳ [Server] Success: Sent 1-minute timer to " .. player.Name)
-		else
-			warn("⚠️ [Server] CRITICAL: ClaimTimeReward Remote is missing!")
-		end
-	end)
 end) -- This is the END of the Players.PlayerAdded block
 
 Players.PlayerRemoving:Connect(function(player)

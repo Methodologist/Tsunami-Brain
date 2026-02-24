@@ -156,17 +156,18 @@ local function createUI()
 	local screenGui = Instance.new("ScreenGui")
 	screenGui.Name                = "MusicUI"
 	screenGui.ResetOnSpawn        = false
-	screenGui.IgnoreGuiInset      = false
+	screenGui.IgnoreGuiInset      = true
 	screenGui.DisplayOrder        = 5
 	screenGui.ZIndexBehavior      = Enum.ZIndexBehavior.Sibling
 	screenGui.Parent              = playerGui
 
-	-- Container frame (bottom-right)
+	-- Container frame (Top-Right)
 	local container = Instance.new("Frame")
 	container.Name             = "MusicPanel"
 	container.Size             = UDim2.new(0, 200, 0, 44)
-	container.Position         = UDim2.new(1, -215, 1, -60)
-	container.AnchorPoint      = Vector2.new(0, 0)
+	container.AnchorPoint      = Vector2.new(1, 0) 
+	-- 🚀 ABSOLUTE TOP: Changed the last number to 0!
+	container.Position         = UDim2.new(1, -15, 0, 0)
 	container.BackgroundColor3 = Color3.fromRGB(30, 30, 30)
 	container.BackgroundTransparency = 0.3
 	container.BorderSizePixel = 0

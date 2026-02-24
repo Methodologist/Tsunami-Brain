@@ -1,10 +1,12 @@
 --------------------------------------------------------------------------------
 --  TradeManager
 --  Handles live, two-player synced trading for Brainrots.
+--  INCLUDES ROBLOX GLOBAL COMPLIANCE POLICY CHECKS
 --------------------------------------------------------------------------------
 
 local TradeManager = {}
 local Players = game:GetService("Players")
+local PolicyService = game:GetService("PolicyService")
 
 local GameConfig
 local remotes
@@ -13,12 +15,24 @@ local CollectionManager
 -- Active sessions: [Player.UserId] = SessionData
 local activeTrades = {}
 
+-- 🛡️ POLICY CHECK HELPER
+local function canPlayerTrade(player)
+	local success, result = pcall(function()
+		return PolicyService:GetPolicyInfoForPlayerAsync(player)
+	end)
+
+	if success and result then
+		-- This is the specific check for "Paid Item Trading"
+		return result.IsPaidItemTradingAllowed
+	end
+	return false -- Default to restricted if the check fails
+end
+
 function TradeManager.init(config, remotesTable, collectionMgr)
 	GameConfig = config
 	remotes = remotesTable
 	CollectionManager = collectionMgr
-	
-	-- ── 1. HANDLE INCOMING INVITATION RESPONSES ──
+
 	-- ── 1. HANDLE INCOMING INVITATION RESPONSES ──
 	if remotes.RespondToGift then
 		remotes.RespondToGift.OnServerEvent:Connect(function(receiver, senderId, accepted)
@@ -35,9 +49,25 @@ function TradeManager.init(config, remotesTable, collectionMgr)
 			end
 			
 			if accepted then
+				-- 🛡️ NEW ROBLOX POLICY CHECK
+				-- We must check BOTH players to ensure neither is in a restricted region
+				if not canPlayerTrade(initiator) or not canPlayerTrade(receiver) then
+					local restrictedPlayer = not canPlayerTrade(initiator) and initiator.Name or receiver.Name
+					
+					if remotes.NotifyPlayer then
+						remotes.NotifyPlayer:FireClient(receiver, "Trading is restricted in " .. restrictedPlayer .. "'s region.", Color3.fromRGB(255, 100, 100))
+						remotes.NotifyPlayer:FireClient(initiator, "Trade cancelled: Regional policy restriction.", Color3.fromRGB(255, 100, 100))
+					end
+					
+					remotes.UpdateTrade:FireClient(receiver, "Cancel")
+					return
+				end
+
 				-- Check if they are already in a trade (prevents double-trading bugs)
 				if activeTrades[initiator.UserId] or activeTrades[receiver.UserId] then
-					remotes.NotifyPlayer:FireClient(receiver, "One of you is already in a trade!")
+					if remotes.NotifyPlayer then
+						remotes.NotifyPlayer:FireClient(receiver, "One of you is already in a trade!")
+					end
 					return
 				end
 
@@ -140,7 +170,7 @@ function TradeManager.init(config, remotesTable, collectionMgr)
 	
 	-- ── 3. EMERGENCY CLEANUP ──
 	Players.PlayerRemoving:Connect(function(player)
-		-- 1. Clean up active live trade sessions (Already have this)
+		-- 1. Clean up active live trade sessions
 		local session = activeTrades[player.UserId]
 		if session then
 			local otherPlayer = (session.P1 == player) and session.P2 or session.P1
@@ -151,8 +181,7 @@ function TradeManager.init(config, remotesTable, collectionMgr)
 			end
 		end
 
-		-- 2. 🧹 NEW: THE INVITATION PURGE
-		-- If someone has an invite window open FROM the person who left, close it now.
+		-- 2. 🧹 THE INVITATION PURGE
 		for _, receiver in pairs(Players:GetPlayers()) do
 			local gui = receiver:FindFirstChild("PlayerGui")
 			local requestUI = gui and gui:FindFirstChild("GiftRequest")

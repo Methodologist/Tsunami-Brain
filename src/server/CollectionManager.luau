@@ -65,7 +65,32 @@ end
 
 function CollectionManager.pickRandomTemplate(rarity: string): (Instance?, string?)
 	local pool = templates[rarity]
-	if not pool or #pool == 0 then return nil, nil end
+	
+	-- 🛠️ SMART CHECK: If the pool is empty, try one last time to look at the folder directly
+	if not pool or #pool == 0 then
+		warn("[CollectionManager] Pool for " .. rarity .. " is empty. Checking folders...")
+		
+		local root = ReplicatedStorage:FindFirstChild("Brainrots") -- Change to your folder name
+		local sub = root and root:FindFirstChild(rarity)
+		
+		if sub and #sub:GetChildren() > 0 then
+			-- Emergency reload of this specific rarity
+			templates[rarity] = {}
+			for _, obj in sub:GetChildren() do
+				if obj:IsA("Model") or obj:IsA("BasePart") then
+					table.insert(templates[rarity], { Template = obj, Name = obj.Name })
+				end
+			end
+			pool = templates[rarity]
+		end
+	end
+
+	-- Final check
+	if not pool or #pool == 0 then 
+		warn("[CollectionManager] CRITICAL: No templates found for rarity: " .. rarity)
+		return nil, nil 
+	end
+	
 	local entry = pool[math.random(1, #pool)]
 	return entry.Template, entry.Name
 end
@@ -243,11 +268,20 @@ local function giveToolToPlayer(player: Player, itemName: string, rarity: string
 		clone:Destroy()
 	end
 
+	local actualHandle = tool:FindFirstChild("Handle")
 	for _, p in tool:GetDescendants() do
 		if p:IsA("BasePart") then
 			p.Anchored    = false
-			p.CanCollide = false
+			p.CanCollide  = false
 			p.Massless    = true
+			
+			-- 🎯 THE FIX: Weld every extra layout part (like ModelExtents) to the Handle!
+			if actualHandle and p ~= actualHandle then
+				local weld = Instance.new("WeldConstraint")
+				weld.Part0 = actualHandle
+				weld.Part1 = p
+				weld.Parent = p
+			end
 		end
 	end
 
@@ -376,20 +410,23 @@ end
 
 local function attachCarriedVisual(player: Player, templateObj: Instance, name: string, rarity: string, mutation: string, isBig: boolean, isShiny: boolean)
 	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	if not root then return end
+	local head = char and char:FindFirstChild("Head")
+	if not head then return end
 
 	-- 1. Clean up any existing display first
 	removeCarriedVisual(player)
 
-	-- 2. 🏗️ BUILD A FRESH UI
+	-- 2. 🏗️ BUILD A FRESH UI (Attached firmly to the HEAD)
 	local billboard = Instance.new("BillboardGui")
 	billboard.Name = "ActiveBrainrotDisplay"
-	billboard.Adornee = root
-	billboard.Parent = root
-	billboard.Size = UDim2.new(0, 250, 0, 100) -- Slightly larger to fit extra text
+	billboard.Adornee = head
+	billboard.Parent = head
+	billboard.Size = UDim2.new(0, 250, 0, 100) 
 	billboard.AlwaysOnTop = true
-	billboard.ExtentsOffset = Vector3.new(0, 7, 0) 
+	
+	-- 🎯 HEIGHT FIX: Locks the text in 3D space above the player
+	local textHeight = isBig and 6.5 or 5.0
+	billboard.StudsOffset = Vector3.new(0, textHeight, 0) 
 	billboard.ResetOnSpawn = false
 
 	local frame = Instance.new("Frame", billboard)
@@ -431,7 +468,6 @@ local function attachCarriedVisual(player: Player, templateObj: Instance, name: 
 	local clone = templateObj:Clone()
 	clone.Name = "CarriedBrainrot"
 
-	-- 📏 APPLY SCALE IF BIG (Sit this right here!)
 	if isBig then
 		if clone:IsA("Model") then
 			clone:ScaleTo(clone:GetScale() * 1.5)
@@ -440,7 +476,6 @@ local function attachCarriedVisual(player: Player, templateObj: Instance, name: 
 		end
 	end
 
-	-- ✨ APPLY SHINY EFFECT
 	if isShiny then
 		local sparkles = Instance.new("Sparkles")
 		sparkles.SparkleColor = Color3.fromRGB(255, 255, 255)
@@ -448,19 +483,20 @@ local function attachCarriedVisual(player: Player, templateObj: Instance, name: 
 		if effectParent then sparkles.Parent = effectParent end
 	end
 	
-	-- Apply regular mutation visuals
 	if mutation and BrainrotData.MutationApplyFunctions[mutation] then
 		BrainrotData.MutationApplyFunctions[mutation](clone)
 	end
 	
+	-- 🚨 THE ULTIMATE FIX: SANITIZE THE MODEL! 🚨
+	-- Destroys rogue Scripts, Humanoids, and old GUIs that break UI rendering!
 	for _, d in pairs(clone:GetDescendants()) do
-		if d:IsA("BillboardGui") or d:IsA("SurfaceGui") then d:Destroy() end
+		if d:IsA("BillboardGui") or d:IsA("SurfaceGui") or d:IsA("BaseScript") or d:IsA("Humanoid") then 
+			d:Destroy() 
+		end
 	end
 
 	clone.Parent = char
-	local head = char:FindFirstChild("Head")
 	
-	-- Offset Y based on size so it doesn't clip into the head
 	local yOffset = isBig and 4 or 2.5
 	
 	if clone:IsA("Model") then
@@ -678,7 +714,7 @@ function CollectionManager.setBackpack(player: Player, bp)
 	end)
 end
 
-function CollectionManager.addToBackpack(player, name, rarity, level, mutation, isBig, isShiny)
+function CollectionManager.addToBackpack(player, itemName, rarity, level, mutation, isBig, isShiny)
 	local bp = CollectionManager.getBackpack(player) 
 	
 	if not bp then return false end
@@ -686,26 +722,26 @@ function CollectionManager.addToBackpack(player, name, rarity, level, mutation, 
 	local maxInv = GameConfig.MAX_INVENTORY or 50
 	if #bp >= maxInv then return false end
 
+	-- 🎯 FIX 1: Changed 'name' to 'itemName' to match the function header
 	table.insert(bp, {
-		Name = name,
+		Name = itemName,
 		Rarity = rarity,
 		Level = level or 1,
 		Mutation = mutation or "None",
-		IsBig = isBig or false,     -- ✅ ADDED
-		IsShiny = isShiny or false   -- ✅ ADDED
+		IsBig = isBig or false,
+		IsShiny = isShiny or false
 	})
 
-	-- 1. Give the physical tool
-	giveToolToPlayer(player, name, rarity, level, mutation, isBig, isShiny)
+	-- 🎯 FIX 2: Changed 'name' to 'itemName'
+	giveToolToPlayer(player, itemName, rarity, level, mutation, isBig, isShiny)
 
-	-- 2. 🧬 COLLECTION LOG DISCOVERY LOGIC (Must be BEFORE the return!)
-	-- 2. 🧬 COLLECTION LOG DISCOVERY LOGIC
+	-- 🧬 COLLECTION LOG & DISCOVERY LOGIC
 	local pd = baseMgr and baseMgr.getData(player)
 	if pd then
 		pd.OtherData.CollectionLog = pd.OtherData.CollectionLog or {}
 		
-		-- ✨ THE UPGRADE: Create a unique key like "Skibidi_Gold" or "Skibidi_Galaxy"
-		local discoveryKey = (mutation and mutation ~= "None") and (name .. "_" .. mutation) or name
+		-- ✨ Key includes mutation for unique discoveries
+		local discoveryKey = (mutation and mutation ~= "None") and (itemName .. "_" .. mutation) or itemName
 		
 		if not pd.OtherData.CollectionLog[discoveryKey] then
 			pd.OtherData.CollectionLog[discoveryKey] = true
@@ -719,35 +755,31 @@ function CollectionManager.addToBackpack(player, name, rarity, level, mutation, 
 			local remotes = ReplicatedStorage:FindFirstChild("Remotes")
 			local notify = remotes and remotes:FindFirstChild("NotifyPlayer")
 			if notify then
-				-- Show the full mutated name in the notification
-				local displayName = (mutation and mutation ~= "None") and (mutation .. " " .. name) or name
+				local displayName = (mutation and mutation ~= "None") and (mutation .. " " .. itemName) or itemName
 				notify:FireClient(player, "📖 NEW DISCOVERY: " .. displayName, Color3.fromRGB(255, 215, 0), 5)
 			end
 		end
-	end
 
-	local pd = baseMgr and baseMgr.getData(player)
-    if pd then
-        local currentRollRarity = calculateOneInX(rarity, mutation, isBig, isShiny)
-        pd.OtherData.RarestFindRarity = pd.OtherData.RarestFindRarity or 0
-        
-        if currentRollRarity > pd.OtherData.RarestFindRarity then
-            local shinyTag = isShiny and "✨ " or ""
-            local bigTag = isBig and "BIG " or ""
-            local mutTag = (mutation and mutation ~= "None") and (mutation .. " ") or ""
-            
-            pd.OtherData.RarestFindRarity = currentRollRarity
-            pd.OtherData.RarestFindName = shinyTag .. bigTag .. mutTag .. name
-            
-            -- Save to an attribute so the UI can see it instantly
-            player:SetAttribute("RarestFindName", pd.OtherData.RarestFindName)
-            player:SetAttribute("RarestFindValue", currentRollRarity)
-        end
+		-- 🏆 RAREST FIND CALCULATION
+		local currentRollRarity = calculateOneInX(rarity, mutation, isBig, isShiny)
+		pd.OtherData.RarestFindRarity = pd.OtherData.RarestFindRarity or 0
+		
+		if currentRollRarity > pd.OtherData.RarestFindRarity then
+			local shinyTag = isShiny and "✨ " or ""
+			local bigTag = isBig and "BIG " or ""
+			local mutTag = (mutation and mutation ~= "None") and (mutation .. " ") or ""
+			
+			pd.OtherData.RarestFindRarity = currentRollRarity
+			-- 🎯 FIX 3: Changed 'name' to 'itemName'
+			pd.OtherData.RarestFindName = shinyTag .. bigTag .. mutTag .. itemName
+			
+			player:SetAttribute("RarestFindName", pd.OtherData.RarestFindName)
+			player:SetAttribute("RarestFindValue", currentRollRarity)
+		end
 	end
 	
-	-- 3. Finalize and exit
 	CollectionManager.sendBackpackUpdate(player)
-	return true -- ✅ Now it returns at the very end.
+	return true 
 end
 
 function CollectionManager.removeFromBackpack(player: Player, index: number)
@@ -1020,8 +1052,9 @@ function CollectionManager.updateOverheadCarry(player: Player, count: number, ma
 		billboard.Name            = guiName
 		billboard.Adornee         = head
 		billboard.Size            = UDim2.new(0, 120, 0, 30)
-		billboard.StudsOffset     = Vector3.new(0, 3.5, 0) -- sits above the name tag
-		billboard.MaxDistance      = 150
+		-- 🎯 PUSHED UP: Sits cleanly at 8.5 studs so it doesn't overlap the name!
+		billboard.StudsOffset     = Vector3.new(0, 8.5, 0) 
+		billboard.MaxDistance     = 150
 		billboard.ResetOnSpawn    = false
 		billboard.AlwaysOnTop     = true
 		billboard.ZIndexBehavior  = Enum.ZIndexBehavior.Sibling

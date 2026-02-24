@@ -25,8 +25,27 @@ local SoundService = game:GetService("SoundService")
 local UI_SOUNDS = {
 	Hover = "rbxassetid://139719503904449",
 	Click = "rbxassetid://87437544236708",
-	Close = "rbxassetid://71159461717880"
+	Close = "rbxassetid://71159461717880",
+	Claim = "rbxassetid://113890702074571"
 }
+
+-- Create the sound objects once and store them
+local cachedSounds = {}
+for name, id in pairs(UI_SOUNDS) do
+	local sfx = Instance.new("Sound")
+	sfx.Name = "UI_" .. name
+	sfx.SoundId = id
+	
+	-- 🔊 VOLUME CONTROLS
+	if name == "Claim" then
+		sfx.Volume = 8.0 -- 💥 BOOSTED: Make the claim sound massive! (Max is 10)
+	else
+		sfx.Volume = 2.0 -- Normal volume for standard clicks and hovers
+	end
+	
+	sfx.Parent = SoundService
+	cachedSounds[name] = sfx
+end
 
 -- Create the sound objects once and store them
 local cachedSounds = {}
@@ -73,33 +92,45 @@ local YOINK_PRODUCT_ID = 3541085654
 local tabsGui         = nil
 local notificationGui = nil
 local globalNotifGui  = nil
+local flashOfferUI    = nil -- 🎯 ADD THIS
+local flashRunConnection = nil -- 🎯 ADD THIS
 
 -- ── Time Reward State ──────────────────────────────────────────────────────────
-local timeRemaining = 99999
-local canClaimReward = false
-local giftIcon = nil -- Will be cached in findGuis
-local currentTierIndex = 1 -- 🎯 NEW: Tracks timeline position
+local currentElapsed = 0 -- 🎯 Replaces timeRemaining
+local clientClaimed = {} -- 🎯 Replaces canClaimReward
+local giftIcon = nil 
+local currentTierIndex = 1
 
 -- ── 🎁 NEW: TIMELINE DATA FOR UI ──
 local REWARD_TIERS_CLIENT = {
-	{Label = "1 MIN",  Money = "$500",   Rarity = "Common",    Mut = ""},
-	{Label = "5 MINS", Money = "$2.5k",  Rarity = "Uncommon",  Mut = ""},
-	{Label = "10 MINS",Money = "$7.5k",  Rarity = "Rare",      Mut = ""},
-	{Label = "30 MINS",Money = "$25k",   Rarity = "Epic",      Mut = "EMERALD"},
-	{Label = "1 HOUR", Money = "$60k",   Rarity = "Legendary", Mut = "EMERALD"},
-	{Label = "3 HOURS",Money = "$250k",  Rarity = "Mythical",  Mut = "EMERALD (JACKPOT)"}
+	{Label = "1 MIN",  Money = "$5k",   Rarity = "Uncommon",    Mut = ""},
+	{Label = "5 MINS", Money = "$25k",  Rarity = "Rare",  Mut = ""},
+	{Label = "10 MINS",Money = "$75k",  Rarity = "Epic",      Mut = ""},
+	{Label = "30 MINS",Money = "$250k",   Rarity = "Legendary",      Mut = "EMERALD"},
+	{Label = "1 HOUR", Money = "$600k",   Rarity = "Mythical", Mut = "EMERALD"},
+	{Label = "3 HOURS",Money = "$2.5M",  Rarity = "Secret",  Mut = "EMERALD (JACKPOT)"}
+}
+
+local REWARD_TIERS = {
+	{Time = 60},
+	{Time = 300},
+	{Time = 600},
+	{Time = 1800},
+	{Time = 3600},
+	{Time = 10800}
 }
 
 -- ── Rarity Colors ──────────────────────────────────────────────────────────────
 local RARITY_COLORS = {
-	Common    = Color3.fromRGB(180, 180, 180),
-	Uncommon  = Color3.fromRGB(85, 255, 127),
-	Rare      = Color3.fromRGB(50, 150, 255),
-	Epic      = Color3.fromRGB(180, 60, 255),
-	Legendary = Color3.fromRGB(255, 170, 0),
-	Mythical  = Color3.fromRGB(255, 50, 100),
-	Secret    = Color3.fromRGB(255, 0, 0),
-	Divine    = Color3.fromRGB(255, 215, 0),
+	Common = Color3.fromRGB(206, 206, 206),
+	Uncommon = Color3.fromRGB(103, 171, 15),
+	Rare = Color3.fromRGB(53, 221, 255),
+	Epic = Color3.fromRGB(174, 73, 187),
+	Legendary = Color3.fromRGB(255, 208, 67),
+	Mythical = Color3.fromRGB(255, 0, 255),
+	Cosmic = Color3.fromRGB(85, 0, 127),
+	Secret = Color3.fromRGB(255, 0, 0),
+	Divine = Color3.fromRGB(255, 255, 255), -- Glowing White
 }
 
 -- ── 🗺️ ZONE TRACKING UI ──
@@ -250,7 +281,9 @@ function HUDClient.showNotification(text, color, duration)
 		local label = notificationGui:FindFirstChildWhichIsA("TextLabel", true)
 		if label then
 			label.Text = text
-			label.TextColor3 = color or Color3.new(1,1,1)
+			-- ✅ THE COLOR FIX:
+			label.TextColor3 = (typeof(color) == "Color3") and color or Color3.new(1, 1, 1)
+			
 			label.Visible = true
 			if label.Parent and label.Parent:IsA("GuiObject") then label.Parent.Visible = true end
 			notificationGui.Enabled = true
@@ -390,71 +423,46 @@ end
 local function startTimeRewardLoop()
 	while not giftIcon do task.wait(0.5) end
 	local timerLabel = giftIcon:FindFirstChild("Timer", true)
-	local uiScale = giftIcon:FindFirstChildWhichIsA("UIScale") or Instance.new("UIScale", giftIcon)
-
-	task.spawn(function()
-		while timeRemaining > 10800 do
-			if remotes and remotes.ClaimTimeReward then
-				remotes.ClaimTimeReward:FireServer() 
-			end
-			task.wait(2)
-		end
-	end)
 
 	task.spawn(function()
 		while true do
 			task.wait(1)
-			if timeRemaining <= 10800 then
-				-- Target only the ACTIVE card in the timeline
-				local activeBtn = nil
-				if rewardWindow and rewardWindow:FindFirstChild("MainFrame") then
-					local list = rewardWindow.MainFrame:FindFirstChild("CardList")
-					local activeCard = list and list:FindFirstChild("Card_" .. currentTierIndex)
-					if activeCard then activeBtn = activeCard:FindFirstChild("ActionBtn") end
-				end
+			
+			-- 1. Increment the local clock
+			currentElapsed += 1
+			
+			-- 2. Target the ACTIVE button in the UI
+			local activeBtn = nil
+			if rewardWindow and rewardWindow:FindFirstChild("MainFrame") then
+				local list = rewardWindow.MainFrame:FindFirstChild("CardList")
+				local activeCard = list and list:FindFirstChild("Card_" .. currentTierIndex)
+				if activeCard then activeBtn = activeCard:FindFirstChild("ActionBtn") end
+			end
+			
+			-- 3. Update the UI Text
+			local activeTierData = REWARD_TIERS[currentTierIndex]
+			if activeTierData then
+				local remaining = math.max(0, activeTierData.Time - currentElapsed)
 				
-				if timeRemaining > 0 then
-					canClaimReward = false
-					timeRemaining -= 1
-					local timeStr = string.format("%02d:%02d", math.floor(timeRemaining / 60), timeRemaining % 60)
-
+				if remaining > 0 then
+					local timeStr = string.format("%02d:%02d", math.floor(remaining / 60), remaining % 60)
 					if timerLabel then timerLabel.Text = timeStr end
-					if activeBtn then 
+					-- Only update the button if it isn't currently saying "VERIFYING..."
+					if activeBtn and activeBtn.Text ~= "VERIFYING..." then 
 						activeBtn.Text = timeStr 
-						activeBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
 					end
-					
-					uiScale.Scale = 1.0 
-					local iconGlow = giftIcon:FindFirstChild("ReadyGlow")
-					if iconGlow then iconGlow.Enabled = false end
 				else
-					canClaimReward = true
 					if timerLabel then timerLabel.Text = "CLAIM!" end
-					
-					if activeBtn then 
+					if activeBtn and activeBtn.Text ~= "VERIFYING..." then 
 						activeBtn.Text = "CLAIM NOW!" 
 						activeBtn.BackgroundColor3 = Color3.fromRGB(50, 180, 50)
-						local popupGlow = activeBtn:FindFirstChild("Glow")
-						if popupGlow then
-							local sine = (math.sin(tick() * 8) + 1) / 2
-							popupGlow.Thickness = 2 + (sine * 4)
-							popupGlow.Transparency = 0.2 + (sine * 0.4)
-						end
 					end
-					
-					local iconGlow = giftIcon:FindFirstChild("ReadyGlow")
-					if not iconGlow then
-						iconGlow = Instance.new("UIStroke", giftIcon)
-						iconGlow.Name = "ReadyGlow"
-						iconGlow.Color = Color3.fromRGB(50, 255, 50)
-						iconGlow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-					end
-					iconGlow.Enabled = true
-					iconGlow.Thickness = 2 + (math.sin(tick() * 5) + 1) * 2 
-					uiScale.Scale = 1.05 + (math.sin(tick() * 8) * 0.05)
 				end
-			else
-				if timerLabel then timerLabel.Text = "LOADING" end
+			end
+			
+			-- 4. Periodically refresh the whole panel to catch "READY" states for future buttons
+			if rewardWindow and rewardWindow.Enabled then
+				HUDClient.refreshRewardPanel()
 			end
 		end
 	end)
@@ -486,14 +494,52 @@ function HUDClient.updateCarried(carried, maxCarry)
 	-- 1. SAVE TO MEMORY
 	if maxCarry then currentMaxCarry = maxCarry end
 	
-	-- 2. Update HUD
+	-- 2. Update HUD (The Tabs menu)
 	if tabsGui then
 		local label = tabsGui:FindFirstChild("Carrying", true) and tabsGui.Carrying:FindFirstChild("CarryingAmount", true)
 		if label then label.Text = #carried .. "/" .. currentMaxCarry end
 	end
 	
-	-- 3. Update Shop
+	-- 3. Update Shop Limits
 	updateCarryDisplays(currentMaxCarry)
+
+    -- 🎯 4. NEW FIX: Safely update the Overhead Name Tag locally!
+    local char = player.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root then
+        local display = root:FindFirstChild("ActiveBrainrotDisplay")
+        if display then
+            -- Pull the data we safely stored as attributes on the server!
+            local name = display:GetAttribute("ItemName") or "Unknown"
+            local rarity = display:GetAttribute("Rarity") or "Common"
+            local mutation = display:GetAttribute("Mutation") or "None"
+            local isBig = display:GetAttribute("IsBig") or false
+            local isShiny = display:GetAttribute("IsShiny") or false
+
+            local nameLabel = display:FindFirstChild("NameLabel", true)
+            local rarityLabel = display:FindFirstChild("RarityLabel", true)
+
+            if nameLabel then
+                local shinyTag = isShiny and "✨ " or ""
+                local bigTag = isBig and "BIG " or ""
+                local mutTag = (mutation ~= "None") and ("[" .. string.upper(mutation) .. "] ") or ""
+                
+                nameLabel.Text = shinyTag .. bigTag .. mutTag .. name
+                
+                local BrainrotData = require(game.ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+                if mutation ~= "None" and BrainrotData.MutationColors[mutation] then
+                    nameLabel.TextColor3 = BrainrotData.MutationColors[mutation]
+                else
+                    nameLabel.TextColor3 = Color3.new(1, 1, 1)
+                end
+            end
+
+            if rarityLabel then
+                rarityLabel.Text = rarity:upper()
+                rarityLabel.TextColor3 = RARITY_COLORS[rarity] or Color3.fromRGB(255, 215, 0)
+            end
+        end
+    end
 end
 
 local function buildInventoryUI()
@@ -784,7 +830,6 @@ local function setupStatHooks()
 end
 
 -- ── 🤝 LIVE TRADE UI BUILDER ──
--- ── 🤝 LIVE TRADE UI BUILDER ──
 local liveTradeUI = nil
 
 function HUDClient.renderGiftSelector(targetPlayerRaw)
@@ -808,10 +853,22 @@ function HUDClient.renderGiftSelector(targetPlayerRaw)
 
 	local frame = Instance.new("Frame", sg)
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.new(0, 600, 0, 450)
-	frame.Position = UDim2.new(0.5, -300, 0.5, -225)
-	frame.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+	-- 📱 MOBILE FIX: 90% Screen Space
+	frame.Size = UDim2.new(0.9, 0, 0.9, 0)
+	frame.AnchorPoint = Vector2.new(0.5, 0.5) 
+	-- 📱 FIX: Changed Y from 0.5 (middle) to 0.45 (slightly higher up) to reclaim top space!
+	frame.Position = UDim2.new(0.5, 0, 0.45, 0) 
+	frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+	Instance.new("UICorner", frame)
+
+	-- 🖥️ PC PRESERVER: Caps at 600x450
+	local sizeConstraint = Instance.new("UISizeConstraint", frame)
+	sizeConstraint.MaxSize = Vector2.new(600, 450)
+
+    -- 🎯 NEW: Size Constraint
+    local tradeConstraint = Instance.new("UISizeConstraint", frame)
+    tradeConstraint.MaxSize = Vector2.new(650, 500)
+    tradeConstraint.MinSize = Vector2.new(300, 300)
 
 	-- 🌈 STYLING
 	local gradient = Instance.new("UIGradient", frame)
@@ -1036,33 +1093,34 @@ function HUDClient.refreshRewardPanel()
 		if not card then continue end
 		
 		local btn = card:FindFirstChild("ActionBtn")
-		local glow = btn and btn:FindFirstChild("Glow")
-		local mutLabel = card:FindFirstChild("MutLabel") -- 🎯 FIND IT
+		local mutLabel = card:FindFirstChild("MutLabel")
 		local data = REWARD_TIERS_CLIENT[i]
-
 		if not btn then continue end
 
-		-- 🎯 UPDATE MUTATION TEXT DYNAMICALLY
-		if mutLabel then
-			mutLabel.Text = data.Mut
-		end
+		-- Update the item name/mutation text from server data
+		if mutLabel then mutLabel.Text = data.Mut end
 
-		if i < currentTierIndex then
+		if clientClaimed[i] then
+			-- 🎯 State 1: Already Claimed
 			btn.Text = "CLAIMED ✔"
 			btn.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
 			btn.TextColor3 = Color3.fromRGB(100, 100, 100)
-			if glow then glow.Thickness = 0 end
-		elseif i == currentTierIndex then
-			if timeRemaining > 0 then
-				btn.Text = "IN PROGRESS"
+		elseif currentElapsed >= REWARD_TIERS[i].Time then
+			-- 🎯 State 2: Unlocked (Ready to claim)
+			btn.Text = (i == currentTierIndex) and "CLAIM NOW!" or "READY!"
+			btn.BackgroundColor3 = Color3.fromRGB(50, 180, 50)
+			btn.TextColor3 = Color3.new(1, 1, 1)
+		else
+			-- 🎯 State 3: Locked or Counting Down
+			if i == currentTierIndex then
+				local rem = REWARD_TIERS[i].Time - currentElapsed
+				btn.Text = string.format("%02d:%02d", math.floor(rem / 60), rem % 60)
 				btn.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
+			else
+				btn.Text = "LOCKED 🔒"
+				btn.BackgroundColor3 = Color3.fromRGB(30, 10, 10)
 			end
 			btn.TextColor3 = Color3.new(1, 1, 1)
-		elseif i > currentTierIndex then
-			btn.Text = "LOCKED 🔒"
-			btn.BackgroundColor3 = Color3.fromRGB(30, 10, 10)
-			btn.TextColor3 = Color3.fromRGB(150, 50, 50)
-			if glow then glow.Thickness = 0 end
 		end
 	end
 end
@@ -1072,8 +1130,7 @@ function HUDClient.renderRewardPanel()
 		local sg = Instance.new("ScreenGui")
 		sg.Name = "RewardPopupUI"
 		sg.ResetOnSpawn = false
-		sg.Enabled = false
-		sg.DisplayOrder = 10000 
+		sg.DisplayOrder = 100000 -- Ensures popups are ALWAYS on top
 		sg.IgnoreGuiInset = true 
 		sg.Parent = playerGui
 		rewardWindow = sg
@@ -1081,132 +1138,160 @@ function HUDClient.renderRewardPanel()
 		local mainFrame = Instance.new("Frame", sg)
 		mainFrame.Name = "MainFrame"
 		mainFrame.Active = true 
-		
-		-- 🎯 THE FIX: Set AnchorPoint to the center so it auto-centers perfectly
 		mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 		mainFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
 		
-		-- 📏 INCREASED SIZE: Width bumped to 920, Height to 360
-		mainFrame.Size = UDim2.new(0, 920, 0, 360)
+		-- 🎯 FIX 1: Use Scale (95% of screen width) instead of 1020 pixels
+		mainFrame.Size = UDim2.new(0.95, 0, 0.75, 0) 
+        
+        -- 🎯 NEW: Add a Constraint so it doesn't get MASSIVE on a PC monitor
+        local sizeConstraint = Instance.new("UISizeConstraint", mainFrame)
+        sizeConstraint.MaxSize = Vector2.new(1020, 400) -- Caps the size to your original design for PC players
 		
-		mainFrame.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-		Instance.new("UICorner", mainFrame)
+		mainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 25) 
+		Instance.new("UICorner", mainFrame).CornerRadius = UDim.new(0, 15)
 
-		Instance.new("UIStroke", mainFrame).Thickness = 3
-		Instance.new("UIStroke", mainFrame).Color = Color3.fromRGB(180, 180, 180)
+		-- Premium Panel Stroke
+		local mainStroke = Instance.new("UIStroke", mainFrame)
+		mainStroke.Thickness = 4
+		mainStroke.Color = Color3.fromRGB(255, 255, 255)
+		local mainGradient = Instance.new("UIGradient", mainStroke)
+		mainGradient.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(80, 80, 80)),
+			ColorSequenceKeypoint.new(0.5, Color3.fromRGB(255, 255, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(80, 80, 80))
+		})
 
 		local title = Instance.new("TextLabel", mainFrame)
-		title.Text = "🎁 UPCOMING PLAYTIME REWARDS"
-		title.Size = UDim2.new(1, 0, 0, 50)
+		title.Text = "✨ PLAYTIME REWARDS ✨"
+		title.Size = UDim2.new(1, 0, 0, 65)
 		title.BackgroundTransparency = 1; title.TextColor3 = Color3.new(1, 1, 1)
-		title.Font = Enum.Font.GothamBold; title.TextSize = 24
+		title.Font = Enum.Font.GothamBlack; title.TextSize = 32
+		Instance.new("UIStroke", title).Thickness = 2
 
 		local close = Instance.new("TextButton", mainFrame)
-		close.Text = "X"; close.Size = UDim2.new(0, 40, 0, 40)
+		close.Text = "×"; close.Size = UDim2.new(0, 40, 0, 40)
 		close.Position = UDim2.new(1, -45, 0, 5); close.BackgroundTransparency = 1
-		close.TextColor3 = Color3.fromRGB(200, 80, 80); close.Font = Enum.Font.GothamBold
-		close.TextSize = 24
+		close.TextColor3 = Color3.fromRGB(255, 100, 100); close.Font = Enum.Font.GothamBold; close.TextSize = 40
 		
-		bindButtonSounds(close) -- 🎵 SOUND HOOK
-		
+		bindButtonSounds(close)
 		close.Activated:Connect(function() 
-			HUDClient.playSound("Close") -- 🎵 CLOSE SOUND
+			HUDClient.playSound("Close")
 			sg.Enabled = false 
 		end)
 
 		local list = Instance.new("ScrollingFrame", mainFrame)
 		list.Name = "CardList"
-		list.Position = UDim2.new(0, 25, 0, 75) 
-		list.Size = UDim2.new(1, -40, 1, -95) 
-		
+		-- 📱 MOBILE FIX: Push it down slightly from the header, but let it fill to the bottom
+		list.Position = UDim2.new(0, 0, 0, 70) 
+		list.Size = UDim2.new(1, 0, 1, -70) -- Gives the maximum possible vertical space inside the MainFrame
 		list.BackgroundTransparency = 1
-		list.ScrollBarThickness = 8
-		-- Added a little extra CanvasSize to account for the new padding
-		list.CanvasSize = UDim2.new(0, (#REWARD_TIERS_CLIENT * 140) + 20, 0, 0)
+		list.ScrollBarThickness = 0
+		list.ClipsDescendants = true
 		
-		-- 🛡️ ANTI-CLIPPING FIX: Adds an invisible 5-pixel cushion inside the list
-		local padding = Instance.new("UIPadding", list)
-		padding.PaddingTop = UDim.new(0, 5)
-		padding.PaddingLeft = UDim.new(0, 5)
-		padding.PaddingBottom = UDim.new(0, 5)
-		padding.PaddingRight = UDim.new(0, 5)
+		-- 🎯 FIX 2: Better internal padding for the list
+		local listPadding = Instance.new("UIPadding", list)
+		listPadding.PaddingLeft = UDim.new(0, 40)
+		listPadding.PaddingRight = UDim.new(0, 40)
+
+		-- 🎯 FIX 3: Generous CanvasSize to ensure the right side padding shows
+		list.CanvasSize = UDim2.new(0, (#REWARD_TIERS_CLIENT * 155) + 80, 0, 0)
 		
 		local layout = Instance.new("UIListLayout", list)
 		layout.FillDirection = Enum.FillDirection.Horizontal
-		layout.Padding = UDim.new(0, 10)
-		layout.SortOrder = Enum.SortOrder.LayoutOrder
+		layout.Padding = UDim.new(0, 15)
+		layout.VerticalAlignment = Enum.VerticalAlignment.Center
 
 		for i, data in ipairs(REWARD_TIERS_CLIENT) do
 			local card = Instance.new("Frame", list)
 			card.Name = "Card_" .. i
-			card.Size = UDim2.new(0, 130, 1, -15)
-			card.LayoutOrder = i
-			Instance.new("UICorner", card)
+			-- 📱 MOBILE FIX: Use Scale for Height. It will now be exactly 90% as tall as the ScrollingFrame!
+			-- The Width is still fixed at 140 pixels so the scrolling works horizontally.
+			card.Size = UDim2.new(0, 140, 0.9, 0) 
+			card.BackgroundColor3 = Color3.fromRGB(40, 40, 45)
+			Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
 
-			-- 🎨 TINTED BACKGROUND FIX
-			-- Grab the rarity color, then blend it with 82% Black to make a dark, tinted background
-			local borderColor = RARITY_COLORS[data.Rarity] or Color3.fromRGB(100, 100, 100)
-			card.BackgroundColor3 = borderColor:Lerp(Color3.new(0, 0, 0), 0.82)
+			local rarityCol = RARITY_COLORS[data.Rarity] or Color3.new(1,1,1)
 			
+			-- Card Border
 			local cStroke = Instance.new("UIStroke", card)
-			cStroke.Color = borderColor
-			cStroke.Thickness = 2
-			
+			cStroke.Color = rarityCol; cStroke.Thickness = 2.5
+
+			-- Glass Glow Effect
+			local innerGlow = Instance.new("UIStroke", card)
+			innerGlow.Color = rarityCol; innerGlow.Transparency = 0.8; innerGlow.Thickness = 8
+
+			local bgGradient = Instance.new("UIGradient", card)
+			bgGradient.Rotation = 45
+			bgGradient.Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(60, 60, 70)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(20, 20, 25))
+			})
+
+			-- 🎯 FIX 4: Removed the duplicate 'cTime' definition here
 			local cTime = Instance.new("TextLabel", card)
-			cTime.Size = UDim2.new(1, 0, 0, 30); cTime.BackgroundTransparency = 1
+			cTime.Size = UDim2.new(1, 0, 0, 40); cTime.BackgroundTransparency = 1
 			cTime.Text = data.Label; cTime.TextColor3 = Color3.new(1,1,1)
-			cTime.Font = Enum.Font.GothamBold; cTime.TextSize = 18
-			
-			-- 🎯 BASE INFO (Locked neatly to the top under the time)
+			cTime.Font = Enum.Font.GothamBlack; cTime.TextSize = 20
+
 			local cInfo = Instance.new("TextLabel", card)
-			cInfo.Size = UDim2.new(1, 0, 0, 40) -- Fixed height
-			cInfo.Position = UDim2.new(0, 0, 0, 30) -- Starts exactly below Time
-			cInfo.BackgroundTransparency = 1; cInfo.TextColor3 = Color3.fromRGB(200, 200, 200)
-			-- Removed the "+\n" to save vertical space!
-			cInfo.Text = data.Money .. "\n" .. data.Rarity
-			cInfo.Font = Enum.Font.GothamBold; cInfo.TextSize = 15
-			
-			if data.Mut ~= "" then
-				-- 🎯 DYNAMIC TAGS & ITEM NAME (Fills the remaining middle space)
-				local cMut = Instance.new("TextLabel", card)
-				cMut.Name = "MutLabel" 
-				cMut.Size = UDim2.new(0.9, 0, 1, -120) 
-				cMut.Position = UDim2.new(0.05, 0, 0, 75) 
-				cMut.BackgroundTransparency = 1
-				cMut.TextColor3 = Color3.fromRGB(255, 255, 255) -- Base color to white
-				cMut.Text = data.Mut 
-				cMut.Font = Enum.Font.GothamBold
-				cMut.TextSize = 13 
-				cMut.TextYAlignment = Enum.TextYAlignment.Top 
-				cMut.TextWrapped = true 
-				cMut.RichText = true -- 🎯 ALLOWS MULTIPLE COLORS
-			end
+			cInfo.Size = UDim2.new(1, 0, 0, 50); cInfo.Position = UDim2.new(0, 0, 0, 40)
+			cInfo.BackgroundTransparency = 1; cInfo.TextColor3 = rarityCol
+			cInfo.Text = "<b>" .. data.Money .. "</b>\n" .. data.Rarity:upper()
+			cInfo.Font = Enum.Font.GothamBold; cInfo.TextSize = 14; cInfo.RichText = true
+
+			local cMut = Instance.new("TextLabel", card)
+			cMut.Name = "MutLabel"
+			-- 📱 MOBILE FIX: Dynamically subtracts top & bottom space so it never overlaps!
+			cMut.Size = UDim2.new(0.9, 0, 1, -145) 
+			cMut.Position = UDim2.new(0.05, 0, 0, 90) 
+			cMut.BackgroundTransparency = 1
+			cMut.TextColor3 = Color3.new(1,1,1); cMut.Text = data.Mut 
+			cMut.Font = Enum.Font.GothamBold; cMut.TextSize = 12; cMut.TextWrapped = true; cMut.RichText = true
 
 			local btn = Instance.new("TextButton", card)
 			btn.Name = "ActionBtn"
-			btn.Size = UDim2.new(0.9, 0, 0, 35); btn.Position = UDim2.new(0.05, 0, 1, -45)
-			btn.Font = Enum.Font.GothamBold; btn.TextSize = 14
-			Instance.new("UICorner", btn)
+			btn.Size = UDim2.new(0.85, 0, 0, 40)
+			-- 📱 MOBILE FIX: Anchor bottom-center and push 10 pixels up from the floor
+			btn.AnchorPoint = Vector2.new(0.5, 1)
+			btn.Position = UDim2.new(0.5, 0, 1, -10)
+			btn.Font = Enum.Font.GothamBlack; btn.TextSize = 14; btn.TextColor3 = Color3.new(1,1,1)
+			Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
 			
-			bindButtonSounds(btn) -- 🎵 SOUND HOOK
-
 			local glow = Instance.new("UIStroke", btn)
-			glow.Name = "Glow"; glow.Thickness = 0; glow.Color = Color3.fromRGB(50, 255, 50)
+			glow.Name = "Glow"; glow.Thickness = 0; glow.Color = Color3.fromRGB(100, 255, 100)
 
+			-- Hover Scaling Logic (MOBILE FIXED)
+			btn.MouseEnter:Connect(function()
+				-- Tweens to slightly wider (145px) and slightly taller (93% height)
+				TweenService:Create(card, TweenInfo.new(0.2), {Size = UDim2.new(0, 145, 0.93, 0)}):Play()
+			end)
+			btn.MouseLeave:Connect(function()
+				-- Tweens back to our responsive mobile size (140px width, 90% height)
+				TweenService:Create(card, TweenInfo.new(0.2), {Size = UDim2.new(0, 140, 0.9, 0)}):Play()
+			end)
+
+			bindButtonSounds(btn)
 			btn.Activated:Connect(function()
 				if i == currentTierIndex then
-					local bloop = Instance.new("Sound", workspace)
-					bloop.SoundId = "rbxassetid://68950866"
-					bloop.Volume = 1; bloop:Play(); game:GetService("Debris"):AddItem(bloop, 2)
-					
-					if timeRemaining <= 1 or canClaimReward then
+					local remaining = REWARD_TIERS[i].Time - currentElapsed
+					if remaining <= 0 then
+						-- 🌟 PLAY THE AWESOME SOUND HERE
+						HUDClient.playSound("Claim") 
+						
 						btn.Text = "VERIFYING..."
-						btn.BackgroundColor3 = Color3.fromRGB(150, 150, 50)
+						btn.BackgroundColor3 = Color3.fromRGB(180, 180, 50)
 						remotes.ClaimTimeReward:FireServer()
 					else
-						HUDClient.showNotification("Not ready yet!", Color3.fromRGB(255, 100, 100))
+						-- Play regular error click if they click too early
+						HUDClient.playSound("Click") 
+						HUDClient.showNotification("Wait for the timer!", Color3.fromRGB(255, 100, 100))
 					end
-				elseif i > currentTierIndex then
+				elseif clientClaimed[i] then
+					HUDClient.playSound("Click")
+					HUDClient.showNotification("Already claimed!", Color3.fromRGB(255, 100, 100))
+				else
+					HUDClient.playSound("Click")
 					HUDClient.showNotification("Claim previous rewards first!", Color3.fromRGB(255, 100, 100))
 				end
 			end)
@@ -1229,7 +1314,8 @@ local function playClaimEffect()
 	coin.Parent = giftIcon.Parent -- Parent it to the same frame as the Gift
 	
 	-- Tween it toward the "Money" label
-	local moneyLabel = giftIcon.Parent:FindFirstChild("Money")
+	-- This searches the entire PlayerGui for the Money label, so it doesn't matter where it is!
+	local moneyLabel = player.PlayerGui:FindFirstChild("Money", true)
 	if moneyLabel then
 		local goal = {
 			Position = moneyLabel.Position,
@@ -1240,6 +1326,206 @@ local function playClaimEffect()
 		tween:Play()
 		tween.Completed:Connect(function() coin:Destroy() end)
 	end
+end
+
+function HUDClient.showFlashOffer()
+	local RunService = game:GetService("RunService")
+	local BrainrotData = require(game.ReplicatedStorage:WaitForChild("Data"):WaitForChild("BrainrotData"))
+	
+	-- 1. Grab a random Secret item from ReplicatedStorage
+	local secretFolder = game.ReplicatedStorage:WaitForChild("Brainrots"):WaitForChild("Secret")
+	local secrets = secretFolder:GetChildren()
+	if #secrets == 0 then return end
+	local randomSecret = secrets[math.random(1, #secrets)]
+	
+	-- 2. Generate GUARANTEED Modifiers & Random Mutation
+	local isShiny = true -- 🎯 Always Shiny
+	local isBig = true   -- 🎯 Always Big
+	
+	local mutationsList = {"Emerald", "Gold", "Blood", "Diamond", "Nuclear", "Galaxy"}
+	local randomMut = mutationsList[math.random(1, #mutationsList)]
+	
+	local shinyTag = "✨ "
+	local bigTag = "BIG "
+	local mutTag = "[" .. string.upper(randomMut) .. "] "
+	local fullName = shinyTag .. bigTag .. mutTag .. randomSecret.Name
+	
+	-- 3. Cleanup old UI if it exists
+	if flashOfferUI then flashOfferUI:Destroy() end
+	if flashRunConnection then flashRunConnection:Disconnect() end
+
+	-- 4. Build the Premium UI
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "FlashOfferUI"
+	sg.DisplayOrder = 10005 -- Highest priority
+	sg.Parent = playerGui
+	flashOfferUI = sg
+
+	local frame = Instance.new("Frame", sg)
+    -- 🎯 FIX 2: Responsive Sizing
+	frame.Size = UDim2.new(0.5, 0, 0.9, 0)
+	frame.AnchorPoint = Vector2.new(0.5, 0.5)
+	frame.Position = UDim2.new(0.5, 0, 0.5, 0)
+	frame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 15)
+
+    -- 🎯 NEW: Constraints to maintain the shape on all devices
+    local sizeConstraint = Instance.new("UISizeConstraint", frame)
+    sizeConstraint.MaxSize = Vector2.new(350, 450) -- PC maximum
+    sizeConstraint.MinSize = Vector2.new(280, 350) -- Mobile minimum readability
+
+	-- 🎨 Match the panel glow to the Mutation Color!
+	local themeColor = BrainrotData.MutationColors[randomMut] or RARITY_COLORS["Secret"]
+
+	local stroke = Instance.new("UIStroke", frame)
+	stroke.Color = themeColor
+	stroke.Thickness = 4
+	local innerGlow = Instance.new("UIStroke", frame)
+	innerGlow.Color = themeColor
+	innerGlow.Transparency = 0.7
+	innerGlow.Thickness = 12
+
+	-- Header
+	local title = Instance.new("TextLabel", frame)
+	title.Text = "🚨 GOD ROLL OFFER 🚨"
+	title.Size = UDim2.new(1, 0, 0, 50)
+	title.BackgroundTransparency = 1
+	title.TextColor3 = Color3.new(1, 1, 1)
+	title.Font = Enum.Font.GothamBlack
+	title.TextSize = 24
+
+	-- Item Name
+	local nameLabel = Instance.new("TextLabel", frame)
+	nameLabel.Text = fullName
+	nameLabel.Size = UDim2.new(0.9, 0, 0, 30)
+	nameLabel.Position = UDim2.new(0.05, 0, 0, 45)
+	nameLabel.BackgroundTransparency = 1
+	nameLabel.TextColor3 = themeColor
+	nameLabel.Font = Enum.Font.GothamBold
+	nameLabel.TextScaled = true -- 🎯 Prevents long tags from clipping!
+
+	-- 5. The 3D ViewportFrame
+	local vpFrame = Instance.new("ViewportFrame", frame)
+	vpFrame.Size = UDim2.new(0.9, 0, 0.45, 0) -- 📉 Shrunk slightly from 0.5 to make room for discount text
+	vpFrame.Position = UDim2.new(0.05, 0, 0.18, 0)
+	vpFrame.BackgroundTransparency = 1
+	vpFrame.Ambient = Color3.fromRGB(200, 200, 200)
+	vpFrame.LightColor = Color3.new(1, 1, 1)
+
+	local wm = Instance.new("WorldModel", vpFrame)
+	local clone = randomSecret:Clone()
+	
+	-- 🎯 Force "Big" visually in the UI
+	clone:ScaleTo(clone:GetScale() * 2)
+	
+	-- 🎯 Apply the visual Mutation material/color!
+	if BrainrotData.MutationApplyFunctions[randomMut] then
+		BrainrotData.MutationApplyFunctions[randomMut](clone)
+	end
+	
+	clone.Parent = wm
+
+	local cam = Instance.new("Camera", vpFrame)
+	vpFrame.CurrentCamera = cam
+	
+	-- Center the camera on the model perfectly
+	local cf, size = clone:GetBoundingBox()
+	local maxDim = math.max(size.X, size.Y, size.Z)
+	cam.CFrame = CFrame.new(cf.Position + Vector3.new(0, maxDim * 0.5, maxDim * 1.5), cf.Position)
+
+	-- 6. Buttons & Discount Tags
+	local discountTag = Instance.new("TextLabel", frame)
+	discountTag.Size = UDim2.new(0.8, 0, 0, 20)
+	discountTag.Position = UDim2.new(0.1, 0, 0.65, 0) -- Sits perfectly above the Buy button
+	discountTag.BackgroundTransparency = 1
+	discountTag.RichText = true
+	-- Uses HTML tags for Strikethrough <s> and Colors
+	discountTag.Text = "<s>USUAL: R$ 399</s>  <font color='#55FF55'><b>75% OFF!</b></font>"
+	discountTag.TextColor3 = Color3.fromRGB(255, 100, 100) -- Red for the old price
+	discountTag.Font = Enum.Font.GothamBold
+	discountTag.TextSize = 14
+	discountTag.TextStrokeTransparency = 0 -- Black outline makes it pop
+
+	local buyBtn = Instance.new("TextButton", frame)
+	buyBtn.Size = UDim2.new(0.8, 0, 0, 50)
+	buyBtn.Position = UDim2.new(0.1, 0, 0.71, 0)
+	buyBtn.BackgroundColor3 = Color3.fromRGB(50, 180, 50)
+	buyBtn.TextColor3 = Color3.new(1, 1, 1)
+	buyBtn.Font = Enum.Font.GothamBlack
+	buyBtn.TextSize = 22
+	buyBtn.Text = "BUY FOR R$ 99"
+	Instance.new("UICorner", buyBtn).CornerRadius = UDim.new(0, 8)
+	
+	local closeBtn = Instance.new("TextButton", frame)
+	closeBtn.Size = UDim2.new(0.8, 0, 0, 35) -- Slightly thinner
+	closeBtn.Position = UDim2.new(0.1, 0, 0.86, 0)
+	closeBtn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+	closeBtn.BackgroundTransparency = 1
+	closeBtn.TextColor3 = Color3.fromRGB(150, 150, 150)
+	closeBtn.Font = Enum.Font.GothamBold
+	closeBtn.TextSize = 16
+	closeBtn.Text = "No Thanks"
+
+	bindButtonSounds(buyBtn)
+	bindButtonSounds(closeBtn)
+
+	-- 7. Logic
+	closeBtn.Activated:Connect(function()
+		HUDClient.playSound("Close")
+		if flashRunConnection then flashRunConnection:Disconnect() end
+		sg:Destroy()
+	end)
+
+	buyBtn.Activated:Connect(function()
+		HUDClient.playSound("Click")
+		print("🛒 [FlashOffer] Buy clicked! Looking for RemoteEvent...")
+		
+		-- 🎯 ADDED A 3-SECOND TIMEOUT SO IT DOESN'T FREEZE FOREVER
+		local remotesFolder = game.ReplicatedStorage:FindFirstChild("Remotes")
+		local setOfferRemote = remotesFolder and remotesFolder:WaitForChild("SetFlashOfferData", 3)
+
+		if setOfferRemote then
+			print("🛒 [FlashOffer] Remote found! Sending God Roll data to server...")
+			setOfferRemote:FireServer(randomSecret.Name, "Secret", 1, isShiny, isBig, randomMut)
+			
+			print("🛒 [FlashOffer] Prompting Robux Purchase...")
+			MarketplaceService:PromptProductPurchase(player, 3543315877) 
+		else
+			warn("🚨 ERROR: Could not find 'SetFlashOfferData' in ReplicatedStorage.Remotes!")
+			HUDClient.showNotification("Error: Missing RemoteEvent!", Color3.fromRGB(255, 100, 100))
+		end
+		
+		-- Close the window
+		if flashRunConnection then flashRunConnection:Disconnect() end
+		sg:Destroy()
+	end)
+
+	-- 8. Spin the model in the Viewport
+	flashRunConnection = RunService.RenderStepped:Connect(function(deltaTime)
+		if clone and clone.Parent then
+			clone:PivotTo(clone:GetPivot() * CFrame.Angles(0, math.rad(45 * deltaTime), 0))
+		end
+	end)
+
+	-- 💥 Juicy Pop-in Bounce Animation
+	local uiScale = Instance.new("UIScale")
+	uiScale.Scale = 0
+	uiScale.Parent = frame
+
+	-- Step 1: Explode past 100% up to 115%
+	local popUp = TweenService:Create(uiScale, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = 1.15})
+	-- Step 2: Squish back down to 95%
+	local shrinkBack = TweenService:Create(uiScale, TweenInfo.new(0.15, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {Scale = 0.95})
+	-- Step 3: Settle perfectly at 100%
+	local settle = TweenService:Create(uiScale, TweenInfo.new(0.1, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut), {Scale = 1})
+
+	-- Play them in order!
+	popUp:Play()
+	popUp.Completed:Connect(function() shrinkBack:Play() end)
+	shrinkBack.Completed:Connect(function() settle:Play() end)
+	
+	-- 🌟 PLAY THE MASSIVE CLAIM SOUND
+	HUDClient.playSound("Claim")
 end
 
 function HUDClient.stopGuiding()
@@ -1254,6 +1540,97 @@ end
 -- ═══════════════════════════════════════════════════════════════════════════════
 --  INIT
 -- ═══════════════════════════════════════════════════════════════════════════════
+
+-- ── 🍀 AUTO-BUILD LUCKY BLOCK TIMER UI (BANNER VERSION) ──
+local function buildLuckyBlockTimerUI()
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	
+	-- ⏳ TOP FIX: Wait up to 30 seconds here! If the server is slow to boot, we don't want the UI to break forever.
+	local timerValue = ReplicatedStorage:WaitForChild("LuckyBlockTimer", 30)
+	local activeValue = ReplicatedStorage:WaitForChild("LuckyBlockActive", 30)
+	
+	if not timerValue or not activeValue then 
+		warn("⚠️ [HUDClient] LuckyBlock Timer Values not found! UI will not build.")
+		return 
+	end
+
+	local sg = Instance.new("ScreenGui")
+	sg.Name = "EventTimerUI"
+	sg.ResetOnSpawn = false
+	sg.IgnoreGuiInset = true 
+	-- 🛡️ Z-INDEX FIX: Forces the banner to render in front of Zone Popups
+	sg.DisplayOrder = 50 
+	sg.Parent = playerGui -- Make sure 'playerGui' is defined earlier in your script!
+
+	-- 🎯 BANNER SHAPE & POSITION
+	local frame = Instance.new("Frame", sg)
+	frame.AnchorPoint = Vector2.new(0.5, 0) -- Centered X, Top Y
+	frame.Position = UDim2.new(0.5, 0, 0, 0)
+	
+	frame.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+	frame.BackgroundTransparency = 0.2 -- Sleek glass-like look
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+	
+	local uiStroke = Instance.new("UIStroke", frame)
+	uiStroke.Thickness = 2
+
+	local titleLabel = Instance.new("TextLabel", frame)
+	titleLabel.Size = UDim2.new(0.95, 0, 0.35, 0)
+	titleLabel.Position = UDim2.new(0.025, 0, 0.1, 0)
+	titleLabel.BackgroundTransparency = 1
+	titleLabel.Font = Enum.Font.GothamBlack
+	titleLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+	titleLabel.TextScaled = true 
+
+	local timeLabel = Instance.new("TextLabel", frame)
+	timeLabel.Size = UDim2.new(1, 0, 0.45, 0)
+	timeLabel.Position = UDim2.new(0, 0, 0.45, 0)
+	timeLabel.BackgroundTransparency = 1
+	timeLabel.Font = Enum.Font.GothamBlack
+	timeLabel.TextSize = 22 
+
+	-- 2. Update Logic
+	local function updateDisplay()
+		-- We can just use the timerValue & activeValue we already established at the top!
+		local timeSecs = timerValue.Value
+		local mins = math.floor(timeSecs / 60)
+		local secs = timeSecs % 60
+		local timeString = string.format("%02d:%02d", mins, secs)
+
+		local sizeConstraint = frame:FindFirstChildWhichIsA("UISizeConstraint") 
+		if not sizeConstraint then
+			sizeConstraint = Instance.new("UISizeConstraint", frame)
+		end
+
+		if activeValue.Value == true then
+			-- Event is RUNNING
+			frame.Size = UDim2.new(0.35, 0, 0, 40) 
+			sizeConstraint.MaxSize = Vector2.new(150, 40) 
+			
+			titleLabel.Text = "🍀 LUCKY BLOCKS"
+			timeLabel.TextColor3 = Color3.fromRGB(50, 255, 50)
+			uiStroke.Color = Color3.fromRGB(50, 255, 50)
+		else
+			-- Event is on COOLDOWN
+			frame.Size = UDim2.new(0.42, 0, 0, 40) 
+			sizeConstraint.MaxSize = Vector2.new(170, 40) 
+			
+			titleLabel.Text = "NEXT LUCKY BLOCKS IN"
+			
+			-- Optional: Change these to Gray/Red if you want it to look inactive!
+			timeLabel.TextColor3 = Color3.fromRGB(50, 255, 50) 
+			uiStroke.Color = Color3.fromRGB(50, 255, 50) 
+		end
+		
+		-- 🎯 THE MISSING LINK: The clock will now update regardless of if the event is active or not!
+		timeLabel.Text = timeString
+	end
+
+	-- 3. Connect and Run
+	timerValue.Changed:Connect(updateDisplay)
+	activeValue.Changed:Connect(updateDisplay)
+	updateDisplay() -- Run once immediately to set the initial size/text
+end
 
 -- ── 🎁 AUTO-BUILD VIP PROMO COUNTER ──
 local function buildPromoCounterUI()
@@ -1348,15 +1725,18 @@ function HUDClient.guideToShop(shopName)
 	beam.Color = ColorSequence.new(Color3.fromRGB(255, 255, 0)) -- Neon Yellow
 	beam.LightEmission = 1
 	beam.FaceCamera = true
-	
+
 	-- 5. Fade it out and destroy it after 15 seconds so it isn't annoying
 	task.delay(15, function()
 		if beam and beam.Parent then 
 			local TweenService = game:GetService("TweenService")
-			local fade = TweenService:Create(beam, TweenInfo.new(1), {Transparency = NumberSequence.new(1)})
+			
+			-- ✅ We tween LightEmission because it's a single number (Safe!)
+			local fade = TweenService:Create(beam, TweenInfo.new(1), {LightEmission = 0})
 			fade:Play()
+			
 			fade.Completed:Once(function()
-				beam:Destroy()
+				if beam then beam:Destroy() end
 				if att0 then att0:Destroy() end
 			end)
 		end
@@ -1373,25 +1753,32 @@ function HUDClient.renderCollectionLog()
 	
 	local sg = Instance.new("ScreenGui")
 	sg.Name = "CollectionLogUI"
+	-- 🛡️ Z-INDEX FIX: Renders above the Sticky Button (which is 99998)
+	sg.DisplayOrder = 100000 
 	sg.Parent = playerGui
 	collectionLogUI = sg
 
 	local frame = Instance.new("Frame", sg)
 	frame.Name = "MainFrame"
-	frame.Size = UDim2.new(0, 680, 0, 520)
+    -- 🎯 FIX 4: Responsive Collection Log
+	frame.Size = UDim2.new(0.9, 0, 0.85, 0) -- 90% wide, 85% tall
 	frame.AnchorPoint = Vector2.new(0.5, 0.5) 
 	frame.Position = UDim2.new(0.5, 0, 0.5, 0) 
 	frame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
 	Instance.new("UICorner", frame)
+
+    local logConstraint = Instance.new("UISizeConstraint", frame)
+    logConstraint.MaxSize = Vector2.new(700, 550)
 	
 	-- 🎨 1. TOP TITLE STYLING
 	local title = Instance.new("TextLabel", frame)
-	title.Size = UDim2.new(1, 0, 0, 60)
+	-- 📱 FIX: Shrunk height from 60 down to 40
+	title.Size = UDim2.new(1, 0, 0, 40) 
 	title.BackgroundTransparency = 1
 	title.RichText = true
 	title.Text = "<b><font color='#FFFFFF'>🧬 BRAINROT</font> <font color='#FFD700'>COLLECTION</font></b>"
 	title.Font = Enum.Font.GothamBlack
-	title.TextSize = 28
+	title.TextSize = 22 -- Slightly smaller text to fit
 	title.Parent = frame
 	Instance.new("UIStroke", title).Thickness = 2
 	
@@ -1401,8 +1788,9 @@ function HUDClient.renderCollectionLog()
 	local RunService = game:GetService("RunService")
 
 	local close = Instance.new("TextButton", frame)
-	close.Text = "X"; close.Size = UDim2.new(0, 35, 0, 35)
-	close.Position = UDim2.new(1, -45, 0, 12)
+	-- 📱 FIX: Shrunk close button slightly and moved it up to match the thinner header
+	close.Text = "X"; close.Size = UDim2.new(0, 30, 0, 30)
+	close.Position = UDim2.new(1, -35, 0, 5)
 	close.BackgroundColor3 = Color3.fromRGB(200, 50, 50); close.TextColor3 = Color3.new(1, 1, 1)
 	Instance.new("UICorner", close)
 	bindButtonSounds(close)
@@ -1417,14 +1805,17 @@ function HUDClient.renderCollectionLog()
 	-- ── 🧭 2. SIDE NAVIGATION (The Tabs) ──
 	local navBar = Instance.new("Frame", frame)
 	navBar.Name = "SideNav"
-	navBar.Size = UDim2.new(0, 100, 1, -100)
-	navBar.Position = UDim2.new(0, -105, 0, 50)
+	-- 📱 FIX: Increased height (from -85 to -55) and moved UP (from Y:75 to Y:45)
+	navBar.Size = UDim2.new(0, 100, 1, -55)
+	navBar.Position = UDim2.new(0, 15, 0, 45)
 	navBar.BackgroundTransparency = 1
 	Instance.new("UIListLayout", navBar).Padding = UDim.new(0, 8)
 
 	-- ── 📜 3. THE MAIN SCROLLING CONTENT ──
 	local scroll = Instance.new("ScrollingFrame", frame)
-	scroll.Size = UDim2.new(1, -20, 1, -85); scroll.Position = UDim2.new(0, 10, 0, 75)
+	-- 📱 FIX: Increased height (from -85 to -55) and moved UP (from Y:75 to Y:45)
+	scroll.Size = UDim2.new(1, -135, 1, -55) 
+	scroll.Position = UDim2.new(0, 125, 0, 45)
 	scroll.BackgroundTransparency = 1; scroll.ScrollBarThickness = 6
 	scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
@@ -1528,31 +1919,66 @@ function HUDClient.renderCollectionLog()
 			gridFrame.AutomaticSize = Enum.AutomaticSize.Y; gridFrame.BackgroundTransparency = 1
 			Instance.new("UIGridLayout", gridFrame).CellSize = UDim2.new(0, 115, 0, 115)
 
+			-- Inside HUDClient.drawItemsTab() loop:
 			for _, itemModel in pairs(rarityFolder:GetChildren()) do
 				local isFound = string.find(discovered, itemModel.Name .. ",")
-				local slot = Instance.new("Frame", gridFrame); slot.BackgroundColor3 = Color3.fromRGB(35, 35, 35); Instance.new("UICorner", slot)
-				local vp = Instance.new("ViewportFrame", slot); vp.Size = UDim2.new(0.9, 0, 0.7, 0); vp.BackgroundTransparency = 1
+				local slot = Instance.new("Frame", gridFrame)
+				slot.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+				Instance.new("UICorner", slot)
+
+				local vp = Instance.new("ViewportFrame", slot)
+				vp.Size = UDim2.new(0.9, 0, 0.55, 0) -- Shrink VP slightly to make room for 2 labels
+				vp.Position = UDim2.new(0.05, 0, 0.05, 0)
+				vp.BackgroundTransparency = 1
 				local wm = Instance.new("WorldModel", vp)
 				
 				local clone = itemModel:Clone()
 				clone.Parent = wm
 				
-				local cam = Instance.new("Camera", vp); vp.CurrentCamera = cam
+				local cam = Instance.new("Camera", vp)
+				vp.CurrentCamera = cam
 				local cf, size = clone:GetBoundingBox()
 				cam.CFrame = CFrame.new(cf.Position + (cf.LookVector * (size.Magnitude * 0.8)), cf.Position)
 				
+				-- 🏷️ 1. THE ITEM NAME
 				local nl = Instance.new("TextLabel", slot)
-				nl.Size = UDim2.new(1, 0, 0, 25); nl.Position = UDim2.new(0, 0, 0.75, 0)
-				nl.BackgroundTransparency = 1; nl.TextScaled = true; nl.Font = Enum.Font.GothamBold
+				nl.Size = UDim2.new(1, 0, 0, 18)
+				nl.Position = UDim2.new(0, 0, 0.62, 0)
+				nl.BackgroundTransparency = 1
+				nl.TextScaled = true
+				nl.Font = Enum.Font.GothamBold
 				nl.Text = isFound and itemModel.Name or "???"
 				nl.TextColor3 = isFound and (RARITY_COLORS[rarityName] or Color3.new(1,1,1)) or Color3.fromRGB(80,80,80)
 
-				-- ✨ ONLY SPIN AND COLOR DISCOVERED ITEMS
+				-- 🎲 2. THE ODDS LABEL (1 in X)
+				local oddsLabel = Instance.new("TextLabel", slot)
+				oddsLabel.Size = UDim2.new(1, 0, 0, 14)
+				oddsLabel.Position = UDim2.new(0, 0, 0.82, 0)
+				oddsLabel.BackgroundTransparency = 1
+				oddsLabel.Font = Enum.Font.GothamBold
+				oddsLabel.TextSize = 12
+				
+				-- Calculate the odds based on your RarityDropChances
+				-- We assume standard Mutation=None, Big=False, Shiny=False for the base log
+				local rarityChances = GameConfig.RarityDropChances or {
+					Common = 0.35, Uncommon = 0.25, Rare = 0.15, Epic = 0.10, 
+					Legendary = 0.07, Mythical = 0.04, Cosmic = 0.03, Secret = 0.01, Divine = 0.001
+				}
+				
+				local baseProb = rarityChances[rarityName] or 0.1
+				local pool = rarityFolder:GetChildren()
+				-- Calculate total probability of THIS specific item (Chance of Rarity / Items in that Rarity)
+				local itemProb = baseProb / #pool
+				local oneInX = math.floor(1 / itemProb)
+
+				oddsLabel.Text = "1 in " .. formatNumber(oneInX)
+				oddsLabel.TextColor3 = isFound and Color3.fromRGB(180, 180, 180) or Color3.fromRGB(60, 60, 60)
+
 				if isFound then
 					table.insert(animatedModels, clone)
 				else
 					vp.ImageTransparency = 0.6
-					vp.ImageColor3 = Color3.new(0,0,0) -- Silhouettes undiscovered items
+					vp.ImageColor3 = Color3.new(0,0,0)
 				end
 			end
 		end
@@ -1661,7 +2087,7 @@ local function startGroupPromptLoop()
 	local GroupService = game:GetService("GroupService")
 	
 	task.spawn(function()
-		-- Wait 3 minutes (180 seconds) before asking the first time
+		-- Wait 30 seconds before asking the first time
 		task.wait(30) 
 		
 		while true do
@@ -1676,13 +2102,17 @@ local function startGroupPromptLoop()
 				break -- Kills the loop forever for this session!
 			end
 			
-			-- 2. If they aren't in the group, show the popup
-			pcall(function()
-				GroupService:PromptJoinAsync(GROUP_ID)
-			end)
-			
-			-- 3. Wait 10 minutes (60 seconds) before asking again
-			task.wait(600) 
+			-- 2. 🛑 THE SAFEZONE CHECK: Only prompt if currentZone is nil!
+			if currentZone == nil then
+				pcall(function()
+					GroupService:PromptJoinAsync(GROUP_ID)
+				end)
+				-- Wait 10 minutes before asking again
+				task.wait(600) 
+			else
+				-- If they are out hunting, wait 30 seconds and check again
+				task.wait(30)
+			end
 		end
 	end)
 end
@@ -1711,10 +2141,13 @@ function HUDClient.init(config, remotesTable)
 
 	-- ── 3. REGISTER REWARD LISTENER (Updated to stop forced popups) ──
 	-- ── TIMER SYNC LISTENER ──
-	claimRemote.OnClientEvent:Connect(function(nextTime, incomingTier, incomingTimeline)
-		currentTierIndex = incomingTier or 1 
+	-- ── TIMER SYNC LISTENER ──
+	claimRemote.OnClientEvent:Connect(function(elapsed, claimedTable, incomingTimeline, serverTier)
+		currentElapsed = elapsed or 0
+		clientClaimed = claimedTable or {}
+		currentTierIndex = serverTier or 1
 		
-		-- 🎯 UPDATE TIMELINE DATA WITH STACKED & COLORED VARIANTS
+		-- 🎯 RESTORE ITEM NAMES & MUTATIONS
 		if type(incomingTimeline) == "table" then
 			local hexColors = {
 				Emerald = "#55FF7F", Gold = "#FFD700", Blood = "#FF0000",
@@ -1725,47 +2158,30 @@ function HUDClient.init(config, remotesTable)
 				local rollData = incomingTimeline[i]
 				if type(rollData) == "table" then
 					local tags = {}
-					-- Default to light gray if no mutation exists
 					local itemHex = "#DDDDDD" 
-					
-					-- 1. Yellow Variants
 					if rollData.IsShiny then table.insert(tags, '<font color="#FFFF00">✨ SHINY</font>') end
 					if rollData.IsBig then table.insert(tags, '<font color="#FFFF00">BIG</font>') end
-					
-					-- 2. Colored Mutations (And saving the color for the name)
 					if rollData.Mutation and rollData.Mutation ~= "None" then 
 						itemHex = hexColors[rollData.Mutation] or "#FFFFFF"
 						table.insert(tags, '<font color="' .. itemHex .. '">[' .. string.upper(rollData.Mutation) .. ']</font>') 
 					end
-					
-					-- 3. Yellow Jackpot Tag
 					if i == 6 then table.insert(tags, '<font color="#FFD700">(JACKPOT)</font>') end
+					if rollData.ItemName then table.insert(tags, '<font color="' .. itemHex .. '">' .. rollData.ItemName .. '</font>') end
 					
-					-- 4. 🎯 ITEM NAME (Now uses the Mutation Color!)
-					if rollData.ItemName then 
-						table.insert(tags, '<font color="' .. itemHex .. '">' .. rollData.ItemName .. '</font>') 
-					end
-					
-					-- Join them with a newline character
 					REWARD_TIERS_CLIENT[i].Mut = table.concat(tags, "\n")
 				end
 			end
 		end
 
-		if timeRemaining <= 0 and nextTime > 0 then
-			playClaimEffect() 
-		end
-		
-		timeRemaining = nextTime
-		canClaimReward = false
-		
 		if rewardWindow and rewardWindow.Enabled then
 			HUDClient.refreshRewardPanel()
 		end
 		
+		-- Update HUD Timer Icon
 		local tLabel = giftIcon and giftIcon:FindFirstChild("Timer", true)
-		if tLabel then
-			tLabel.Text = string.format("%02d:%02d", math.floor(timeRemaining / 60), timeRemaining % 60)
+		if tLabel and REWARD_TIERS[currentTierIndex] then
+			local rem = math.max(0, REWARD_TIERS[currentTierIndex].Time - currentElapsed)
+			tLabel.Text = string.format("%02d:%02d", math.floor(rem / 60), rem % 60)
 		end
 	end)
 
@@ -1774,6 +2190,7 @@ function HUDClient.init(config, remotesTable)
 	setupStatHooks()
 
 	startGroupPromptLoop()
+	buildLuckyBlockTimerUI()
 	
 	-- 🧭 SPUR THE PLAYER TO THE SPEED SHOP (WITH LIVE UPDATES)
 	local function checkSpeedAndGuide(char)
@@ -1829,6 +2246,59 @@ function HUDClient.init(config, remotesTable)
 
 	task.spawn(startTimeRewardLoop)
 	
+	-- ── 🎁 1R$ WELCOME OFFER LOOP ──
+	task.spawn(function()
+		-- Wait 60 seconds after the player joins before trying to show it
+		task.wait(60) 
+		
+		while true do
+			-- 1. If they already bought it, kill this loop forever!
+			if player:GetAttribute("BoughtWelcomeBlock") then 
+				break 
+			end
+			
+			-- 2. 🛑 SAFEZONE CHECK: Are they at base? Are they trading?
+			if currentZone == nil and not (liveTradeUI and liveTradeUI.Enabled) then
+				local welcomeUI = playerGui:FindFirstChild("WelcomeOfferUI")
+				if welcomeUI and not welcomeUI.Enabled then
+					welcomeUI.Enabled = true
+					break -- We successfully showed it, so stop the loop!
+				end
+			end
+			
+			-- 3. If they are out hunting or trading, politely wait 5 seconds and check again
+			task.wait(5)
+		end
+	end)
+
+	-- ── 🚨 ESCALATING FLASH OFFER LOOP ──
+	task.spawn(function()
+		local popupCount = 0
+		
+		while true do
+			local waitTime = 1800 -- 30 mins (The permanent repeating timer)
+			
+			if popupCount == 0 then waitTime = 600 -- 10 mins (First popup)
+			elseif popupCount == 1 then waitTime = 1200 -- 20 mins (Second popup)
+			end
+			
+			task.wait(waitTime)
+			
+			local welcomeUI = playerGui:FindFirstChild("WelcomeOfferUI")
+			local isWelcomeOpen = welcomeUI and welcomeUI.Enabled
+			
+			-- 🛑 STRICT SAFEZONE CHECK
+			if not (liveTradeUI and liveTradeUI.Enabled) and not isWelcomeOpen and isStrictlyInSafezone() then
+				HUDClient.showFlashOffer()
+				popupCount += 1
+			else
+				-- If they are out hunting or busy, check again in 30 seconds
+				task.wait(30) 
+			end
+		end
+	end)
+	-- ──────────────────────────────────
+	
 	-- buildPromoCounterUI()
 
 	-- 📖 COLLECTION LOG OPEN BUTTON
@@ -1840,10 +2310,8 @@ function HUDClient.init(config, remotesTable)
 	-- 🛠️ THE FIX: Set AnchorPoint to the Middle-Right edge of the button
 	logBtn.AnchorPoint = Vector2.new(1, 0.5)
 
-	-- ➡️ MOVE TO MIDDLE FAR-RIGHT
-	-- X: 1 (100% to the right) minus 10 pixels for padding.
-	-- Y: 0.5 (Exactly 50% down the screen).
-	logBtn.Position = UDim2.new(1, -10, 0.5, 0)
+	-- 📱 MOBILE FIX: Moved lower to 0.65 (65% down the screen) to clear the sticky button!
+	logBtn.Position = UDim2.new(1, -10, 0.65, 0)
 
 	logBtn.Text = "📖"
 	logBtn.TextSize = 30
@@ -2067,10 +2535,9 @@ function HUDClient.init(config, remotesTable)
 	end)
 
 	task.delay(5, function()
-		if timeRemaining == 0 then
-			print("📢 [HUDClient] Safety Net: Poking Server...")
-			claimRemote:FireServer()
-		end
+		-- Always poke once on join to get the initial time and item names from the server
+		print("📢 [HUDClient] Initial Sync: Poking Server...")
+		claimRemote:FireServer()
 	end)
 
 	-- ── 7. PROMPT VISIBILITY FILTER ────────────────────────────────────────
